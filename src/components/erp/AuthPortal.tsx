@@ -332,7 +332,8 @@ export const AuthPortal: React.FC<{
     try {
       const res = await fetch('/api/root-auth/verify-mfa', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({
           mfaChallengeToken: saMfaChallengeToken,
           code: saMfaCode.trim(),
@@ -373,7 +374,8 @@ export const AuthPortal: React.FC<{
     try {
       const res = await fetch('/api/root-auth/bootstrap-claim', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({
           name: saName.trim(),
           email: saIdentifier.trim(),
@@ -405,7 +407,8 @@ export const AuthPortal: React.FC<{
     try {
       const res = await fetch('/api/root-auth/recovery/initiate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ identifier: saIdentifier.trim() }),
       });
       const data = await res.json();
@@ -430,7 +433,8 @@ export const AuthPortal: React.FC<{
     try {
       const res = await fetch('/api/root-auth/recovery/complete', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({
           otp: saRecOtp.trim(),
           mfaOrBackupCode: saRecMfa.trim(),

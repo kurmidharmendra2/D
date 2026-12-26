@@ -1515,12 +1515,13 @@ const ErpContext = createContext<ErpContextValue | null>(null);
 async function apiJson<T>(url: string, options: RequestInit & { token?: string | null } = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
     ...((options.headers as Record<string, string>) || {}),
   };
   if (options.token) {
     headers.Authorization = `Bearer ${options.token}`;
   }
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, { ...options, headers, credentials: 'include' });
   const json = await res.json().catch(() => ({ ok: false, error: 'Invalid server response' }));
   if (!res.ok || json.ok === false) {
     throw new Error(json.error || `Request failed (${res.status})`);

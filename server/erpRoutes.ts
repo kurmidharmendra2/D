@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -90,6 +91,8 @@ import {
   checkGranularPrivilege,
   checkUserPrivilege,
   filterWorkspacePayloadByRbac,
+  flushPendingPostgresWrites,
+  flushPendingPostgresWritesChecked,
   formatRemainingLockout,
   getErpStoreSync,
   getSandboxStoreSync,
@@ -102,6 +105,7 @@ import {
   makeId,
   parseCookiesHeader,
   resetSandboxStore,
+  restoreCachedErpStore,
   sanitizeGranularOverrides,
   sanitizePrivilegeMatrixForAdmin,
   sanitizePrivilegeMatrixNoDelete,
@@ -113,6 +117,7 @@ import {
   verifyAuditTrailIntegrity,
   verifySecret,
   verifySessionToken,
+  verifySessionTokenDetailed,
   withLoginLock,
   type SessionClaims,
 } from './erpStore.ts';
@@ -199,14 +204,70 @@ function normalizeIdentifier(raw: string): { channel: 'EMAIL' | 'MOBILE'; value:
   return { channel: 'MOBILE', value: e164 };
 }
 
+interface AuthDiagEvent {
+  reqId: string;
+  method: string;
+  path: string;
+  authSource: 'bearer' | 'cookie' | 'both' | 'none';
+  outcome: 'ALLOW' | 'DENY' | 'ERROR';
+  failureCategory?: string;
+  userId?: string;
+  roleTemplate?: string;
+  orgId?: string;
+  moduleCount?: number;
+  secretsMode?: string;
+  keyVersion?: string;
+  tokenKv?: string;
+  dbOutcome?: string;
+  httpStatus?: number;
+}
+
+function resolveCorrelationId(req: Request): string {
+  const raw = String(req.headers['x-vercel-id'] || req.headers['x-request-id'] || '').trim();
+  if (raw && /^[a-zA-Z0-9._:-]{6,128}$/.test(raw)) return raw;
+  return crypto.randomUUID();
+}
+
+// Strictly non-secret structured diagnostic logger — NEVER include passwords, tokens, cookies, JWTs, or secrets
+function logAuthDiag(event: AuthDiagEvent): void {
+  const payload = {
+    ts: new Date().toISOString(),
+    scope: 'erp_auth_diag',
+    ...event,
+  };
+  const line = JSON.stringify(payload);
+  if (event.outcome === 'ALLOW') {
+    console.info(line);
+  } else {
+    console.warn(line);
+  }
+}
+
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  const reqId = resolveCorrelationId(req);
+  const pathLabel = req.originalUrl?.split('?')[0] || req.path || '';
   const header = req.headers.authorization ?? '';
   const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   const cookieToken = parseCookiesHeader(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
   const token = bearer || cookieToken;
   const usingCookie = !bearer && Boolean(cookieToken);
+  const authSource: AuthDiagEvent['authSource'] =
+    bearer && cookieToken ? 'both' : bearer ? 'bearer' : cookieToken ? 'cookie' : 'none';
+  const envCfg = loadAndValidateEnv();
+
   if (!token) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
+    logAuthDiag({
+      reqId,
+      method: req.method,
+      path: pathLabel,
+      authSource,
+      outcome: 'DENY',
+      failureCategory: 'MISSING_TOKEN',
+      secretsMode: envCfg.secretsMode,
+      keyVersion: envCfg.sessionKeyVersion,
+      httpStatus: 401,
+    });
+    res.status(401).json({ ok: false, code: 'AUTH_REQUIRED', error: 'Authentication required.' });
     return;
   }
   // CSRF safeguard for cookie-authenticated state-changing requests
@@ -223,15 +284,56 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
       }
     }
     if (!originMatches && !hasCustomHeader) {
-      res.status(403).json({ ok: false, error: 'Cross-site request validation failed.' });
+      logAuthDiag({
+        reqId,
+        method: req.method,
+        path: pathLabel,
+        authSource,
+        outcome: 'DENY',
+        failureCategory: 'CSRF_CHECK_FAILED',
+        secretsMode: envCfg.secretsMode,
+        keyVersion: envCfg.sessionKeyVersion,
+        httpStatus: 403,
+      });
+      res.status(403).json({ ok: false, code: 'CSRF_FAILED', error: 'Cross-site request validation failed.' });
       return;
     }
   }
-  const claims = verifySessionToken(token);
-  if (!claims) {
-    res.status(401).json({ ok: false, error: 'Session expired, revoked, or invalid. Please sign in again.' });
+  const verification = verifySessionTokenDetailed(token);
+  if (!verification.valid) {
+    const isVercelEphemeralMismatch =
+      verification.reason === 'SIGNATURE_INVALID' &&
+      process.env.VERCEL === '1' &&
+      envCfg.secretsMode === 'EPHEMERAL_FALLBACK';
+    const failureCode = isVercelEphemeralMismatch
+      ? 'SESSION_SIGNATURE_MISMATCH_EPHEMERAL_KEY'
+      : verification.reason === 'EXPIRED'
+        ? 'SESSION_EXPIRED'
+        : verification.reason === 'REVOKED'
+          ? 'SESSION_REVOKED'
+          : 'SESSION_INVALID';
+    logAuthDiag({
+      reqId,
+      method: req.method,
+      path: pathLabel,
+      authSource,
+      outcome: 'DENY',
+      failureCategory: isVercelEphemeralMismatch ? 'SIGNATURE_INVALID_EPHEMERAL_KEY' : verification.reason,
+      secretsMode: envCfg.secretsMode,
+      keyVersion: envCfg.sessionKeyVersion,
+      tokenKv: verification.tokenKv,
+      httpStatus: 401,
+    });
+    res.status(401).json({
+      ok: false,
+      code: failureCode,
+      error: isVercelEphemeralMismatch
+        ? 'Server session signing key is not persistent across serverless instances. Configure SESSION_SECRET in Vercel Environment Variables and redeploy, then sign in again.'
+        : 'Session expired, revoked, or invalid. Please sign in again.',
+    });
     return;
   }
+  const claims = verification.claims;
 
   if (claims.isGuest) {
     req.authClaims = claims;
@@ -243,7 +345,20 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const db = getErpStoreSync();
   const user = db.users.find((u) => u.id === claims.uid);
   if (!user) {
-    res.status(401).json({ ok: false, error: 'Account no longer exists.' });
+    logAuthDiag({
+      reqId,
+      method: req.method,
+      path: pathLabel,
+      authSource,
+      outcome: 'DENY',
+      failureCategory: 'USER_NOT_FOUND',
+      userId: claims.uid,
+      secretsMode: envCfg.secretsMode,
+      keyVersion: envCfg.sessionKeyVersion,
+      tokenKv: claims.kv,
+      httpStatus: 401,
+    });
+    res.status(401).json({ ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Account no longer exists.' });
     return;
   }
   // Enforce strict inactivity timeout (default 30 min) on SUPER_SUPER_DEVELOPER sessions
@@ -264,8 +379,22 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
           ),
         };
         saveErpStore(expiredDb);
+        logAuthDiag({
+          reqId,
+          method: req.method,
+          path: pathLabel,
+          authSource,
+          outcome: 'DENY',
+          failureCategory: 'ROOT_SESSION_EXPIRED',
+          userId: user.id,
+          roleTemplate: user.roleTemplate,
+          secretsMode: envCfg.secretsMode,
+          keyVersion: envCfg.sessionKeyVersion,
+          tokenKv: claims.kv,
+          httpStatus: 401,
+        });
         res.setHeader('Set-Cookie', buildClearSessionCookieHeader());
-        res.status(401).json({ ok: false, error: 'Root session expired. Please sign in again.' });
+        res.status(401).json({ ok: false, code: 'SESSION_EXPIRED', error: 'Root session expired. Please sign in again.' });
         return;
       }
       const lastMs = Date.parse(active.lastActiveAt || active.createdAt);
@@ -279,13 +408,38 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
           ),
         };
         saveErpStore(expiredDb);
+        logAuthDiag({
+          reqId,
+          method: req.method,
+          path: pathLabel,
+          authSource,
+          outcome: 'DENY',
+          failureCategory: 'ROOT_SESSION_IDLE_TIMEOUT',
+          userId: user.id,
+          roleTemplate: user.roleTemplate,
+          secretsMode: envCfg.secretsMode,
+          keyVersion: envCfg.sessionKeyVersion,
+          tokenKv: claims.kv,
+          httpStatus: 401,
+        });
         res.setHeader('Set-Cookie', buildClearSessionCookieHeader());
-        res.status(401).json({ ok: false, error: `Root session expired after ${idleMinutes} minutes of inactivity. Please sign in again.` });
+        res.status(401).json({
+          ok: false,
+          code: 'SESSION_IDLE_TIMEOUT',
+          error: `Root session expired after ${idleMinutes} minutes of inactivity. Please sign in again.`,
+        });
         return;
       }
-      // Refresh lastActiveAt when at least 60 seconds have elapsed to avoid hot write churn
+      // Persist lastActiveAt refresh (>60s elapsed) so serverless instances see current activity
       if (!Number.isFinite(lastMs) || nowMs - lastMs > 60_000) {
-        active.lastActiveAt = new Date(nowMs).toISOString();
+        const refreshedAt = new Date(nowMs).toISOString();
+        const refreshedDb = {
+          ...db,
+          activeSessions: (db.activeSessions ?? []).map((s) =>
+            s.sid === claims.sid ? { ...s, lastActiveAt: refreshedAt } : s
+          ),
+        };
+        saveErpStore(refreshedDb);
       }
     }
   }
@@ -434,7 +588,7 @@ export function createErpRouter(): express.Router {
         return;
       }
 
-      await withLoginLock(`${rawOrgId || 'ROOT'}:${parsed.value}`, () => {
+      await withLoginLock(`${rawOrgId || 'ROOT'}:${parsed.value}`, async () => {
         const currentDb = getErpStoreSync();
         let lockedMatched = currentDb.users.find(
           (u) =>
@@ -608,6 +762,7 @@ export function createErpRouter(): express.Router {
           ipOrDeviceInfo: clientIp,
         });
         saveErpStore(updatedDb);
+        await flushPendingPostgresWrites();
 
         res.setHeader('Set-Cookie', buildSessionCookieHeader(token));
         res.json({
@@ -1153,9 +1308,31 @@ export function createErpRouter(): express.Router {
   });
 
   // Super-Super Developer: Register New Organisation with Exact 12 Industry Presets & Primary Org Admin
-  router.post('/erp/organisations', requireAuth, (req: AuthedRequest, res) => {
+  router.post('/erp/organisations', requireAuth, async (req: AuthedRequest, res) => {
+    const reqId = resolveCorrelationId(req);
     const actor = req.authUser!;
+    const envCfg = loadAndValidateEnv();
+    const header = req.headers.authorization ?? '';
+    const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const hasCookie = Boolean(parseCookiesHeader(req.headers.cookie)[SESSION_COOKIE_NAME]);
+    const authSource: AuthDiagEvent['authSource'] =
+      bearer && hasCookie ? 'both' : bearer ? 'bearer' : hasCookie ? 'cookie' : 'none';
+
     if (!actor.isSuperDeveloper || actor.roleTemplate !== 'SUPER_SUPER_DEVELOPER') {
+      logAuthDiag({
+        reqId,
+        method: req.method,
+        path: '/api/erp/organisations',
+        authSource,
+        outcome: 'DENY',
+        failureCategory: 'ROLE_FORBIDDEN',
+        userId: actor.id,
+        roleTemplate: actor.roleTemplate,
+        secretsMode: envCfg.secretsMode,
+        keyVersion: envCfg.sessionKeyVersion,
+        tokenKv: req.authClaims?.kv,
+        httpStatus: 403,
+      });
       res.status(403).json({
         ok: false,
         error: 'Only the Super-Super Developer can register new Organisations from the console.',
@@ -1214,6 +1391,19 @@ export function createErpRouter(): express.Router {
 
     const db = getErpStoreSync();
     if (db.organisations.some((o) => o.organisation_id.toUpperCase() === cleanOrgId)) {
+      logAuthDiag({
+        reqId,
+        method: req.method,
+        path: '/api/erp/organisations',
+        authSource,
+        outcome: 'DENY',
+        failureCategory: 'DUPLICATE_ORG_ID',
+        userId: actor.id,
+        roleTemplate: actor.roleTemplate,
+        orgId: cleanOrgId,
+        dbOutcome: 'SKIPPED_DUPLICATE',
+        httpStatus: 409,
+      });
       res.status(409).json({ ok: false, error: `Organisation ${cleanOrgId} already exists.` });
       return;
     }
@@ -1271,7 +1461,53 @@ export function createErpRouter(): express.Router {
       oldValue: 'None',
       newValue: `Registered ${name} (${industry}) · Admin: ${adminName}`,
     });
+
+    const prevDb = db;
     saveErpStore(nextDb);
+    const persistResult = await flushPendingPostgresWritesChecked();
+    if (!persistResult.ok) {
+      restoreCachedErpStore(prevDb);
+      logAuthDiag({
+        reqId,
+        method: req.method,
+        path: '/api/erp/organisations',
+        authSource,
+        outcome: 'ERROR',
+        failureCategory: 'DB_PERSIST_FAILED',
+        userId: actor.id,
+        roleTemplate: actor.roleTemplate,
+        orgId: cleanOrgId,
+        moduleCount: enabledModules?.length ?? 0,
+        secretsMode: envCfg.secretsMode,
+        keyVersion: envCfg.sessionKeyVersion,
+        tokenKv: req.authClaims?.kv,
+        dbOutcome: 'PG_WRITE_FAILED',
+        httpStatus: 503,
+      });
+      res.status(503).json({
+        ok: false,
+        code: 'DB_PERSIST_FAILED',
+        error: 'Unable to save the new Organisation to the database. No changes were committed.',
+      });
+      return;
+    }
+
+    logAuthDiag({
+      reqId,
+      method: req.method,
+      path: '/api/erp/organisations',
+      authSource,
+      outcome: 'ALLOW',
+      userId: actor.id,
+      roleTemplate: actor.roleTemplate,
+      orgId: cleanOrgId,
+      moduleCount: enabledModules?.length ?? 0,
+      secretsMode: envCfg.secretsMode,
+      keyVersion: envCfg.sessionKeyVersion,
+      tokenKv: req.authClaims?.kv,
+      dbOutcome: persistResult.skipped ? 'LOCAL_STORE_SAVED' : 'PG_COMMITTED',
+      httpStatus: 200,
+    });
 
     res.json({
       ok: true,

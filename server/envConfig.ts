@@ -274,6 +274,11 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
     console.info(
       `[Dharmendra ERP Startup] Env=${appEnv} | Strict=${enforceStrictSecrets} | Secrets=${secretsMode} | SessionKey=${sessionKeyVersion} | Db=${rawDatabaseUrl ? 'POSTGRES_CONFIGURED' : 'LOCAL_DEV_STORE'} | RateLimit=${cachedConfig.redisUrl ? 'REDIS_CONFIGURED' : 'MEMORY_DEV_FALLBACK'} | DailyRootPwd=REMOVED`
     );
+    if (process.env.VERCEL === '1' && !hasValidSessionSecret) {
+      console.error(
+        '[Dharmendra ERP CRITICAL CONFIG] VERCEL=1 detected without a persistent SESSION_SECRET (>=32 chars). Each serverless instance generates a different random key in /tmp, causing valid sessions to fail signature checks across invocations. Set SESSION_SECRET in Vercel Project Settings -> Environment Variables and redeploy.'
+      );
+    }
   }
 
   return cachedConfig;

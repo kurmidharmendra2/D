@@ -63,7 +63,7 @@ export const MAX_FAILED_LOGIN_ATTEMPTS = 3;
 
 let cachedDb: ErpDatabaseState | null = null;
 let cachedDbDir: string | null = null;
-let pendingPgWrite: Promise<unknown> | null = null;
+let pendingPgWrite: Promise<boolean> | null = null;
 let lastPgHydrateAt = 0;
 const cachedSandboxDbs = new Map<DemoIndustryKey, ErpDatabaseState>();
 
@@ -80,9 +80,40 @@ function ensureStoreDir() {
 
 export async function flushPendingPostgresWrites(): Promise<void> {
   if (pendingPgWrite) {
-    await pendingPgWrite.catch(() => undefined);
+    await pendingPgWrite.catch(() => false);
     pendingPgWrite = null;
   }
+}
+
+export async function flushPendingPostgresWritesChecked(): Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  error?: string;
+}> {
+  const cfg = loadAndValidateEnv();
+  if (!cfg.databaseUrl) {
+    await flushPendingPostgresWrites();
+    return { ok: true, skipped: true };
+  }
+  if (!pendingPgWrite) {
+    return { ok: true };
+  }
+  try {
+    const saved = await pendingPgWrite;
+    pendingPgWrite = null;
+    if (!saved) {
+      return { ok: false, error: 'Database write returned false.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    pendingPgWrite = null;
+    return { ok: false, error: err instanceof Error ? err.message : 'Database write failed.' };
+  }
+}
+
+export function restoreCachedErpStore(prev: ErpDatabaseState): void {
+  cachedDb = prev;
+  cachedDbDir = getDataDir();
 }
 
 export async function refreshStoreFromPostgresIfStale(maxAgeMs = 2000): Promise<void> {
@@ -573,9 +604,9 @@ export function saveErpStore(db: ErpDatabaseState): void {
 
   const cfg = loadAndValidateEnv();
   if (cfg.databaseUrl) {
-    const prev = pendingPgWrite ?? Promise.resolve();
+    const prev = pendingPgWrite ?? Promise.resolve(true);
     pendingPgWrite = prev
-      .catch(() => undefined)
+      .catch(() => false)
       .then(() => saveRuntimeStateToPostgres('primary', db));
     lastPgHydrateAt = Date.now();
   }
@@ -933,12 +964,31 @@ export function isSessionRevoked(sid: string | undefined): boolean {
   return Boolean(cachedDb.revokedSessionIds?.includes(sid));
 }
 
-export function verifySessionToken(token: string): SessionClaims | null {
+export type SessionFailureReason = 'MALFORMED' | 'SIGNATURE_INVALID' | 'EXPIRED' | 'REVOKED';
+
+export type SessionVerificationResult =
+  | { valid: true; claims: SessionClaims }
+  | { valid: false; reason: SessionFailureReason; tokenKv?: string };
+
+export function verifySessionTokenDetailed(token: string): SessionVerificationResult {
+  let tokenKv: string | undefined;
   try {
     const cfg = loadAndValidateEnv();
     const parts = token.split('.');
-    if (parts.length !== 2) return null;
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return { valid: false, reason: 'MALFORMED' };
+    }
     const [encoded, sig] = parts;
+    // Extract non-secret key version label strictly for diagnostics after format check
+    try {
+      const headerPreview = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as { kv?: unknown };
+      if (typeof headerPreview?.kv === 'string' && /^[a-zA-Z0-9._-]{1,24}$/.test(headerPreview.kv)) {
+        tokenKv = headerPreview.kv;
+      }
+    } catch {
+      return { valid: false, reason: 'MALFORMED' };
+    }
+
     const secrets = [cfg.sessionSecret, ...cfg.previousSessionSecrets];
     const sigBuf = Buffer.from(sig);
     let verified = false;
@@ -950,14 +1000,28 @@ export function verifySessionToken(token: string): SessionClaims | null {
         break;
       }
     }
-    if (!verified) return null;
+    if (!verified) {
+      return { valid: false, reason: 'SIGNATURE_INVALID', tokenKv };
+    }
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionClaims;
-    if (!parsed.uid || Date.now() > parsed.exp) return null;
-    if (parsed.sid && isSessionRevoked(parsed.sid)) return null;
-    return parsed;
+    if (!parsed.uid || typeof parsed.exp !== 'number' || !Number.isFinite(parsed.exp)) {
+      return { valid: false, reason: 'MALFORMED', tokenKv };
+    }
+    if (Date.now() > parsed.exp) {
+      return { valid: false, reason: 'EXPIRED', tokenKv };
+    }
+    if (parsed.sid && isSessionRevoked(parsed.sid)) {
+      return { valid: false, reason: 'REVOKED', tokenKv };
+    }
+    return { valid: true, claims: parsed };
   } catch {
-    return null;
+    return { valid: false, reason: 'MALFORMED', tokenKv };
   }
+}
+
+export function verifySessionToken(token: string): SessionClaims | null {
+  const res = verifySessionTokenDetailed(token);
+  return res.valid ? res.claims : null;
 }
 
 export function parseCookiesHeader(rawCookie: string | undefined): Record<string, string> {

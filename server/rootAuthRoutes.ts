@@ -8,6 +8,7 @@ import {
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
   formatRemainingLockout,
+  flushPendingPostgresWrites,
   getErpStoreSync,
   isSuperSuperAdmin,
   isUserLockedOut,
@@ -353,7 +354,7 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
       return;
     }
 
-    await withLoginLock(`ROOT_LOGIN:${parsed.value}`, () => {
+    await withLoginLock(`ROOT_LOGIN:${parsed.value}`, async () => {
       let db = getErpStoreSync();
       const root = findSingleRootAccount(db);
       const idMatches =
@@ -483,6 +484,7 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
         deviceInfo: getDeviceInfo(req),
       });
       saveErpStore(db);
+      await flushPendingPostgresWrites();
       res.setHeader('Set-Cookie', buildSessionCookieHeader(token));
       res.json({
         ok: true,
@@ -509,7 +511,7 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
       return;
     }
 
-    await withLoginLock(`ROOT_MFA:${chal.uid}`, () => {
+    await withLoginLock(`ROOT_MFA:${chal.uid}`, async () => {
       let db = getErpStoreSync();
       const root = findSingleRootAccount(db);
       const sec = ensureRootSecurityState(db);
@@ -645,6 +647,7 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
         deviceInfo: getDeviceInfo(req),
       });
       saveErpStore(db);
+      await flushPendingPostgresWrites();
 
       res.setHeader('Set-Cookie', buildSessionCookieHeader(token));
       res.json({ ok: true, usedRecoveryCode: usedRecovery, token, user: sanitizeUserForClient(cleanedRoot) });
