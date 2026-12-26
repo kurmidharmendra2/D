@@ -1,0 +1,32 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# Optional API proxy: if you host server.ts on a Node host (e.g., Render, Railway, Cloud Run),
+# uncomment and replace the target URL so /api/* requests forward to your live backend.
+# [[redirects]]
+#   from = "/api/*"
+#   to = "https://your-backend-service.example.com/api/:splat"
+#   status = 200
+#   force = true
+
+# Single-Page Application fallback for client-side routing
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"

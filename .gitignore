@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+dist-server/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Never commit live ERP database files, snapshots, backups, or uploaded attachments
+server/data/*.json
+server/data/backups/
+server/data/attachments/
+backups/
+*.backup.json
+*.corrupt.*.json

@@ -1,0 +1,46 @@
+# Render Deployment Blueprint — Dharmendra.ai Studio ERP
+# Configure secret values in the Render Dashboard (never commit real secrets).
+services:
+  - type: web
+    name: dharmendra-erp-api
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ENV
+        value: production
+      - key: STRICT_PRODUCTION_SECRETS
+        value: "true"
+      - key: PORT
+        value: 10000
+      - key: TRUST_PROXY_HOPS
+        value: 1
+      - key: SESSION_KEY_VERSION
+        value: v1
+      - key: SESSION_SECRET
+        sync: false
+      - key: SESSION_PREVIOUS_SECRETS
+        sync: false
+      - key: BACKUP_ENCRYPTION_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SIGNING_KEY_REFERENCE
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: SUPER_DEV_EMAIL
+        sync: false
+      - key: SUPER_DEV_MOBILE
+        sync: false
+      - key: SUPER_DEV_INITIAL_PASSWORD
+        sync: false
+      - key: SENTRY_DSN
+        sync: false

@@ -1,0 +1,1247 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public user profile excluding PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["operator", "manager"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document for user email.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Organization workspace settings, integrations, and alert configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "seeded": {
+          "type": "boolean"
+        },
+        "targetBatchSize": {
+          "type": "number"
+        },
+        "excessMarginPct": {
+          "type": "number"
+        },
+        "alertEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "autoReorderEnabled": {
+          "type": "boolean"
+        },
+        "shopifyConnected": {
+          "type": "boolean"
+        },
+        "shopifyStoreUrl": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "quickbooksConnected": {
+          "type": "boolean"
+        },
+        "quickbooksCompany": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "lastSyncAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "seeded",
+        "targetBatchSize",
+        "excessMarginPct",
+        "alertEmail",
+        "autoReorderEnabled",
+        "shopifyConnected",
+        "shopifyStoreUrl",
+        "quickbooksConnected",
+        "quickbooksCompany",
+        "lastSyncAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Multi-warehouse facility and store record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "facilityType": {
+          "type": "string",
+          "enum": ["Main Plant", "Cold & Solvent Vault", "Fulfillment Hub", "Quarantine Annex"]
+        },
+        "capacityUnits": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "code",
+        "name",
+        "location",
+        "facilityType",
+        "capacityUnits",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Approved raw material vendor and manufacturer.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vendorCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "enum": ["API", "Excipient", "Colour", "Solvent", "Coating", "Packaging"]
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "leadTimeDays": {
+          "type": "number"
+        },
+        "onTimeRate": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "vendorCode",
+        "name",
+        "category",
+        "email",
+        "leadTimeDays",
+        "onTimeRate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MaterialLot": {
+      "title": "MaterialLot",
+      "description": "Raw material inventory lot with QC status quantities, retest dates, and barcode.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "controlNo": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "uom": {
+          "type": "string",
+          "enum": ["KG", "Ltr", "Unit"]
+        },
+        "groupName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "subGroup": {
+          "type": "string",
+          "enum": ["API", "Compensating Diluent", "Excipient", "Solvent", "Colour", "Coating"]
+        },
+        "manufacturer": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "vendorCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "vendorName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "warehouseId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challanNo": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "challanDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "retestDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "retestPeriodDays": {
+          "type": "number"
+        },
+        "poRate": {
+          "type": "number"
+        },
+        "quarantineQty": {
+          "type": "number"
+        },
+        "undertestQty": {
+          "type": "number"
+        },
+        "approvedQty": {
+          "type": "number"
+        },
+        "holdQty": {
+          "type": "number"
+        },
+        "rejectedQty": {
+          "type": "number"
+        },
+        "minStock": {
+          "type": "number"
+        },
+        "reorderLevel": {
+          "type": "number"
+        },
+        "reserveQty": {
+          "type": "number"
+        },
+        "alternateCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "itemCode",
+        "controlNo",
+        "barcode",
+        "name",
+        "uom",
+        "groupName",
+        "subGroup",
+        "manufacturer",
+        "vendorCode",
+        "vendorName",
+        "warehouseId",
+        "challanNo",
+        "challanDate",
+        "retestDate",
+        "retestPeriodDays",
+        "poRate",
+        "quarantineQty",
+        "undertestQty",
+        "approvedQty",
+        "holdQty",
+        "rejectedQty",
+        "minStock",
+        "reorderLevel",
+        "reserveQty",
+        "alternateCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FormulaRecord": {
+      "title": "FormulaRecord",
+      "description": "Master Formula Record (MFR) and Bill of Materials (BOM) with potency/LOD slots.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productCode": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "productName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "standardBatchSize": {
+          "type": "number"
+        },
+        "targetBatchSize": {
+          "type": "number"
+        },
+        "excessMarginPct": {
+          "type": "number"
+        },
+        "apiSlots": {
+          "type": "array"
+        },
+        "bomItems": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "productCode",
+        "productName",
+        "standardBatchSize",
+        "targetBatchSize",
+        "excessMarginPct",
+        "apiSlots",
+        "bomItems",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Supplier purchase order and QuickBooks sync status.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "poNumber": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "supplierId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "supplierName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "warehouseId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Draft", "Sent", "Quarantine Received", "Completed"]
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "syncedToQuickBooks": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "poNumber",
+        "supplierId",
+        "supplierName",
+        "warehouseId",
+        "status",
+        "totalAmount",
+        "syncedToQuickBooks",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncActivityLog": {
+      "title": "SyncActivityLog",
+      "description": "Integration, email alert, and warehouse scan activity log.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["Shopify", "QuickBooks", "EmailAlert", "Scanner", "Automation"]
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Success", "Warning", "Error"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "source",
+        "action",
+        "summary",
+        "status",
+        "createdAt"
+      ]
+    },
+    "RmRegister": {
+      "title": "RmRegister",
+      "description": "Synced multi-lot raw material inventory sheet register.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lots": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "workspaceId", "lots", "createdAt", "updatedAt"]
+    },
+    "AllowedUser": {
+      "title": "AllowedUser",
+      "description": "Authorized staff profile restricted by Employee ID, role, operational areas, warehouse locations, and material groups.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Manager", "QA_Supervisor", "Operator", "Viewer"]
+        },
+        "allowedAreas": {
+          "type": "array"
+        },
+        "allowedLocations": {
+          "type": "array"
+        },
+        "allowedGroups": {
+          "type": "array"
+        },
+        "allowedOrganizations": {
+          "type": "array"
+        },
+        "organizationId": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "canModifyHeaders": {
+          "type": "boolean"
+        },
+        "canRectifyData": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Suspended"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "employeeId",
+        "displayName",
+        "email",
+        "role",
+        "allowedAreas",
+        "allowedLocations",
+        "allowedGroups",
+        "canModifyHeaders",
+        "canRectifyData",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditTrailEntry": {
+      "title": "AuditTrailEntry",
+      "description": "Immutable GMP audit trail entry capturing actor ID, role, area, location, mandatory reason, and before/after diffs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "actorEmployeeId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "actorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["Admin", "Manager", "QA_Supervisor", "Operator", "Viewer"]
+        },
+        "area": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "module": {
+          "type": "string",
+          "enum": ["RM Inventory", "MFR & BOM", "Headers", "Warehouses & POs", "Access Control", "Worker Pools", "Admin Approvals", "System"]
+        },
+        "actionType": {
+          "type": "string",
+          "enum": ["Rectification", "HeaderUpdate", "Create", "Delete", "QcRelease", "AccessChange", "RoleLogin", "PendingApproval", "ApprovalDecision"]
+        },
+        "entityType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "entityId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "entityLabel": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "changes": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "actorUid",
+        "actorEmail",
+        "actorEmployeeId",
+        "actorName",
+        "actorRole",
+        "area",
+        "location",
+        "module",
+        "actionType",
+        "entityType",
+        "entityId",
+        "entityLabel",
+        "reason",
+        "changes",
+        "createdAt"
+      ]
+    },
+    "HeaderConfig": {
+      "title": "HeaderConfig",
+      "description": "Custom column headers, allowed visible fields, and top workspace header labels.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appTitle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "workspaceSubtitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "entityHeaderLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "divisionHeaderLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "storeHeaderLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "reportFooterNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "organizationNature": {
+          "type": "string",
+          "enum": [
+            "Pharma",
+            "Manufacturing",
+            "Service",
+            "Operations",
+            "Automobile",
+            "Domestic",
+            "IT",
+            "Grocery",
+            "Garments",
+            "Electrical",
+            "Government",
+            "Custom"
+          ]
+        },
+        "organizationId": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "requireAdminApprovalForData": {
+          "type": "boolean"
+        },
+        "inventoryColumns": {
+          "type": "array"
+        },
+        "mfrColumns": {
+          "type": "array"
+        },
+        "updatedByEmployeeId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "lastReason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "appTitle",
+        "workspaceSubtitle",
+        "entityHeaderLabel",
+        "divisionHeaderLabel",
+        "storeHeaderLabel",
+        "reportFooterNote",
+        "inventoryColumns",
+        "mfrColumns",
+        "updatedByEmployeeId",
+        "lastReason",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkerPool": {
+      "title": "WorkerPool",
+      "description": "Operational worker pool grouping staff by shift, department, organization ID, locations, and daily task targets.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "poolCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "shift": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "organizationId": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "assignedAreas": {
+          "type": "array"
+        },
+        "assignedLocations": {
+          "type": "array"
+        },
+        "supervisorEmployeeId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "memberEmployeeIds": {
+          "type": "array"
+        },
+        "dailyTaskTarget": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Paused"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "poolCode",
+        "name",
+        "department",
+        "shift",
+        "organizationId",
+        "assignedAreas",
+        "assignedLocations",
+        "supervisorEmployeeId",
+        "memberEmployeeIds",
+        "dailyTaskTarget",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "Mandatory Admin approval request for any User Add/Modify/Delete, Worker Pool change, or optional operational mutation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requestCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "category": {
+          "type": "string",
+          "enum": ["UserGovernance", "WorkerPool", "OperationalData"]
+        },
+        "operation": {
+          "type": "string",
+          "enum": ["Add", "Modify", "Delete"]
+        },
+        "targetCollection": {
+          "type": "string",
+          "enum": [
+            "allowedUsers",
+            "workerPools",
+            "materials",
+            "rmRegisters",
+            "warehouses",
+            "suppliers",
+            "formulas",
+            "purchaseOrders",
+            "headerConfigs"
+          ]
+        },
+        "targetDocId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "targetLabel": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "organizationId": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "area": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Approved", "Rejected"]
+        },
+        "requestedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requestedByEmployeeId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "requestedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "requestedByRole": {
+          "type": "string",
+          "enum": ["Admin", "Manager", "QA_Supervisor", "Operator", "Viewer"]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "changes": {
+          "type": "array"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "reviewedByEmployeeId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "reviewedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "reviewedAtText": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "requestCode",
+        "category",
+        "operation",
+        "targetCollection",
+        "targetDocId",
+        "targetLabel",
+        "organizationId",
+        "area",
+        "location",
+        "status",
+        "requestedByUid",
+        "requestedByEmployeeId",
+        "requestedByName",
+        "requestedByRole",
+        "reason",
+        "changes",
+        "payload",
+        "reviewedByEmployeeId",
+        "reviewedByName",
+        "reviewNote",
+        "reviewedAtText",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GatewaySetting": {
+      "title": "GatewaySetting",
+      "description": "Firebase-backed In-App Mail, SMS, and OTP Gateway configuration managed exclusively by verified platform admin.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "emailProvider": {
+          "type": "string",
+          "enum": ["GMAIL_SMTP", "RESEND", "FIREBASE_AUTH"]
+        },
+        "smsProvider": {
+          "type": "string",
+          "enum": ["MSG91", "TWILIO", "FIREBASE_AUTH"]
+        },
+        "firebaseEmailOtpEnabled": {
+          "type": "boolean"
+        },
+        "firebasePhoneOtpEnabled": {
+          "type": "boolean"
+        },
+        "smtpHost": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "smtpPort": {
+          "type": "number"
+        },
+        "smtpUserMasked": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "msg91OtpTemplateId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "msg91PwdTemplateId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "twilioFromNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "emailProvider",
+        "smsProvider",
+        "firebaseEmailOtpEnabled",
+        "firebasePhoneOtpEnabled",
+        "smtpHost",
+        "smtpPort",
+        "smtpUserMasked",
+        "msg91OtpTemplateId",
+        "msg91PwdTemplateId",
+        "twilioFromNumber",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public user profiles."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private user PII."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "User operational workspaces."
+    },
+    "/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Multi-warehouse storage locations."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Supplier and manufacturer directory."
+    },
+    "/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/MaterialLot" },
+      "description": "Raw material inventory lots and QC quantities."
+    },
+    "/rmRegisters/{registerId}": {
+      "schema": { "$ref": "#/entities/RmRegister" },
+      "description": "Bulk raw material register lots."
+    },
+    "/formulas/{formulaId}": {
+      "schema": { "$ref": "#/entities/FormulaRecord" },
+      "description": "Master Formula Records (MFR) and Bills of Materials (BOM)."
+    },
+    "/purchaseOrders/{poId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Purchase orders linked to suppliers and warehouses."
+    },
+    "/syncLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SyncActivityLog" },
+      "description": "Sync, alert, and barcode scan activity logs."
+    },
+    "/allowedUsers/{accessId}": {
+      "schema": { "$ref": "#/entities/AllowedUser" },
+      "description": "Authorized staff allowlist scoped by Employee ID, role, areas, locations, and material groups."
+    },
+    "/auditTrail/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditTrailEntry" },
+      "description": "Immutable GMP audit trail for data rectifications, header changes, QC releases, and access control."
+    },
+    "/headerConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/HeaderConfig" },
+      "description": "Workspace header labels and allowed column configurations."
+    },
+    "/workerPools/{poolId}": {
+      "schema": { "$ref": "#/entities/WorkerPool" },
+      "description": "Operational worker pools grouped by department, shift, organization ID, locations, and task targets."
+    },
+    "/approvalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Mandatory Admin approval queue for User Adding, Modification, Deletion, and Pool/Operational changes."
+    },
+    "/gatewaySettings/{settingId}": {
+      "schema": { "$ref": "#/entities/GatewaySetting" },
+      "description": "Firebase-backed Email/SMS OTP and Gateway environment settings managed strictly by verified Admin."
+    }
+  }
+}

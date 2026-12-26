@@ -1,0 +1,6 @@
+{
+  "name": "PharmaMRP Operations",
+  "description": "Inventory planning, demand forecasting, MFR/BOM potency & MRP engine, multi-warehouse stock tracking, Shopify & QuickBooks sync, and mobile barcode scanning.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
