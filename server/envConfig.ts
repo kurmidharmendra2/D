@@ -59,10 +59,19 @@ interface LocalPersistedSecrets {
 let cachedLocalFallback: LocalPersistedSecrets | null = null;
 let cachedLocalFallbackDir: string | null = null;
 
+export function resolveWritableDataDir(): string {
+  if (process.env.ERP_DATA_DIR) {
+    return path.resolve(process.env.ERP_DATA_DIR);
+  }
+  // Vercel Functions mount /var/task read-only; only /tmp is writable at runtime.
+  if (process.env.VERCEL === '1') {
+    return path.resolve('/tmp', 'dharmendra-erp-data');
+  }
+  return path.resolve(process.cwd(), 'server', 'data');
+}
+
 function getOrCreateLocalFallbackSecrets(): LocalPersistedSecrets {
-  const dataDir = process.env.ERP_DATA_DIR
-    ? path.resolve(process.env.ERP_DATA_DIR)
-    : path.resolve(process.cwd(), 'server', 'data');
+  const dataDir = resolveWritableDataDir();
 
   if (cachedLocalFallback && cachedLocalFallbackDir === dataDir) {
     return cachedLocalFallback;

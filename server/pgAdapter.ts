@@ -55,16 +55,19 @@ export function getPgPool(): pg.Pool | null {
   if (!cfg.databaseUrl) return null;
   if (activePool) return activePool;
 
-  const maxParsed = Number(process.env.PG_POOL_MAX || '10');
-  const max = Number.isInteger(maxParsed) && maxParsed >= 1 && maxParsed <= 100 ? maxParsed : 10;
+  const isVercel = process.env.VERCEL === '1';
+  const defaultPoolMax = isVercel ? '2' : '10';
+  const maxParsed = Number(process.env.PG_POOL_MAX || defaultPoolMax);
+  const max = Number.isInteger(maxParsed) && maxParsed >= 1 && maxParsed <= 100 ? maxParsed : Number(defaultPoolMax);
 
   activePool = new Pool({
     connectionString: cfg.databaseUrl,
     ssl: buildSslOption(cfg.databaseUrl),
     max,
-    idleTimeoutMillis: 30_000,
+    idleTimeoutMillis: isVercel ? 10_000 : 30_000,
     connectionTimeoutMillis: 10_000,
-    application_name: 'dharmendra-erp-server',
+    allowExitOnIdle: isVercel,
+    application_name: isVercel ? 'dharmendra-erp-vercel' : 'dharmendra-erp-server',
   });
   activePool.on('error', (err) => {
     lastConnectionStatus = 'ERROR';
@@ -272,5 +275,68 @@ export async function executeWithTenantPool<T>(
     return await runWithTenantContext(client, context, fn);
   } finally {
     client.release();
+  }
+}
+
+let runtimeTableReady = false;
+async function ensureRuntimeStateTable(pool: pg.Pool): Promise<void> {
+  if (runtimeTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.erp_runtime_state (
+      state_key TEXT PRIMARY KEY,
+      payload JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    ALTER TABLE public.erp_runtime_state ENABLE ROW LEVEL SECURITY;
+  `);
+  runtimeTableReady = true;
+}
+
+/**
+ * Loads persisted ERP state snapshot from Supabase PostgreSQL when DATABASE_URL is configured.
+ * RLS is enabled with zero anon/authenticated policies so only the server DB role can access it.
+ */
+export async function loadRuntimeStateFromPostgres<T>(stateKey = 'primary'): Promise<T | null> {
+  const pool = getPgPool();
+  if (!pool) return null;
+  try {
+    await ensureRuntimeStateTable(pool);
+    const res = await pool.query<{ payload: T }>(
+      'SELECT payload FROM public.erp_runtime_state WHERE state_key = $1',
+      [stateKey]
+    );
+    lastConnectionStatus = 'CONNECTED';
+    lastConnectionError = undefined;
+    return res.rows[0]?.payload ?? null;
+  } catch (err) {
+    lastConnectionStatus = 'ERROR';
+    lastConnectionError = sanitizePgError(err);
+    console.warn(`[Dharmendra ERP PG Load Warning] ${lastConnectionError}`);
+    return null;
+  }
+}
+
+/**
+ * Persists ERP state snapshot durably into Supabase PostgreSQL (used on Vercel & external prod).
+ */
+export async function saveRuntimeStateToPostgres(stateKey: string, payload: unknown): Promise<boolean> {
+  const pool = getPgPool();
+  if (!pool) return false;
+  try {
+    await ensureRuntimeStateTable(pool);
+    await pool.query(
+      `INSERT INTO public.erp_runtime_state (state_key, payload, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (state_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+      [stateKey, JSON.stringify(payload)]
+    );
+    lastConnectionStatus = 'CONNECTED';
+    lastConnectionError = undefined;
+    return true;
+  } catch (err) {
+    lastConnectionStatus = 'ERROR';
+    lastConnectionError = sanitizePgError(err);
+    console.warn(`[Dharmendra ERP PG Save Warning] ${lastConnectionError}`);
+    return false;
   }
 }

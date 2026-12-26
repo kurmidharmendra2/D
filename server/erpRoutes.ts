@@ -78,7 +78,7 @@ import {
   type WarehouseStockBatch,
 } from '../src/types/erp.ts';
 import { calcGstBreakdown, hasPrecisionDrift, round2, round4 } from '../src/utils/precisionCalc.ts';
-import { loadAndValidateEnv } from './envConfig.ts';
+import { loadAndValidateEnv, resolveWritableDataDir } from './envConfig.ts';
 import {
   LOCKOUT_DURATION_MS,
   MAX_FAILED_LOGIN_ATTEMPTS,
@@ -161,7 +161,7 @@ const ALLOWED_ATTACHMENT_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ]);
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5MB per file
-const ATTACHMENTS_ROOT = path.resolve(process.cwd(), 'server', 'data', 'attachments');
+const ATTACHMENTS_ROOT = path.resolve(resolveWritableDataDir(), 'attachments');
 
 function safePathSegment(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'default';

@@ -17,7 +17,8 @@ import type {
   SuiteRecord,
   UserPrivilegeMatrix,
 } from '../src/types/erp.ts';
-import { loadAndValidateEnv } from './envConfig.ts';
+import { loadAndValidateEnv, resolveWritableDataDir } from './envConfig.ts';
+import { loadRuntimeStateFromPostgres, saveRuntimeStateToPostgres } from './pgAdapter.ts';
 import {
   buildCfrPart11AuditMeta,
   hasRbacPermission,
@@ -44,9 +45,7 @@ import {
 } from '../src/config/enterpriseSuite.config.ts';
 
 function getDataDir(): string {
-  return process.env.ERP_DATA_DIR
-    ? path.resolve(process.env.ERP_DATA_DIR)
-    : path.resolve(process.cwd(), 'server', 'data');
+  return resolveWritableDataDir();
 }
 function getStorePath(): string {
   return path.resolve(getDataDir(), 'erp-store.json');
@@ -64,12 +63,38 @@ export const MAX_FAILED_LOGIN_ATTEMPTS = 3;
 
 let cachedDb: ErpDatabaseState | null = null;
 let cachedDbDir: string | null = null;
+let pendingPgWrite: Promise<unknown> | null = null;
+let lastPgHydrateAt = 0;
 const cachedSandboxDbs = new Map<DemoIndustryKey, ErpDatabaseState>();
 
 function ensureStoreDir() {
   const dir = getDataDir();
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  } catch {
+    // Gracefully skip on strictly read-only environments when Postgres is primary
+  }
+}
+
+export async function flushPendingPostgresWrites(): Promise<void> {
+  if (pendingPgWrite) {
+    await pendingPgWrite.catch(() => undefined);
+    pendingPgWrite = null;
+  }
+}
+
+export async function refreshStoreFromPostgresIfStale(maxAgeMs = 2000): Promise<void> {
+  const cfg = loadAndValidateEnv();
+  if (!cfg.databaseUrl) return;
+  if (Date.now() - lastPgHydrateAt < maxAgeMs && cachedDb) return;
+  await flushPendingPostgresWrites();
+  const remote = await loadRuntimeStateFromPostgres<ErpDatabaseState>('primary');
+  if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
+    cachedDb = { ...createDemoSeedData(), ...remote };
+    cachedDbDir = getDataDir();
+    lastPgHydrateAt = Date.now();
   }
 }
 
@@ -151,8 +176,21 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
   const cfg = loadAndValidateEnv();
   const storePath = getStorePath();
 
-  let db: ErpDatabaseState;
-  if (fs.existsSync(storePath)) {
+  let db: ErpDatabaseState | null = null;
+  let loadedFromPostgres = false;
+  if (cfg.databaseUrl) {
+    const remote = await loadRuntimeStateFromPostgres<ErpDatabaseState>('primary');
+    if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
+      db = {
+        ...createDemoSeedData(),
+        ...remote,
+      };
+      loadedFromPostgres = true;
+      lastPgHydrateAt = Date.now();
+    }
+  }
+
+  if (!db && fs.existsSync(storePath)) {
     try {
       const raw = fs.readFileSync(storePath, 'utf8');
       const parsed = JSON.parse(raw) as ErpDatabaseState;
@@ -169,8 +207,14 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
       }
       db = createDemoSeedData();
     }
-  } else {
+  } else if (!db) {
     db = createDemoSeedData();
+  }
+
+  if (cfg.databaseUrl && !loadedFromPostgres) {
+    pendingPgWrite = saveRuntimeStateToPostgres('primary', db);
+    await flushPendingPostgresWrites();
+    lastPgHydrateAt = Date.now();
   }
 
   // NEVER seed insecure default passwords ('123') in ANY environment (dev or production).
@@ -510,22 +554,31 @@ export function saveErpStore(db: ErpDatabaseState): void {
   const backupPath = getBackupPath();
   cachedDb = db;
   cachedDbDir = getDataDir();
-  // Maintain a rolling verified backup snapshot before atomic replacement
-  if (fs.existsSync(storePath)) {
-    try {
+  // Maintain a rolling verified backup snapshot before atomic replacement (best-effort on serverless)
+  try {
+    if (fs.existsSync(storePath)) {
       const stat = fs.statSync(storePath);
       if (stat.size > 2) {
         const bakTmp = `${backupPath}.tmp`;
         fs.copyFileSync(storePath, bakTmp);
         fs.renameSync(bakTmp, backupPath);
       }
-    } catch {
-      // Non-fatal backup error; primary atomic save still proceeds
     }
+    const tmpPath = `${storePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+    fs.renameSync(tmpPath, storePath);
+  } catch {
+    // Non-fatal on read-only serverless filesystems when Supabase PostgreSQL is configured
   }
-  const tmpPath = `${storePath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpPath, storePath);
+
+  const cfg = loadAndValidateEnv();
+  if (cfg.databaseUrl) {
+    const prev = pendingPgWrite ?? Promise.resolve();
+    pendingPgWrite = prev
+      .catch(() => undefined)
+      .then(() => saveRuntimeStateToPostgres('primary', db));
+    lastPgHydrateAt = Date.now();
+  }
 }
 
 export function getStoreBackupMeta(): {

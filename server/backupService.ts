@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ErpDatabaseState } from '../src/types/erp.ts';
-import { loadAndValidateEnv } from './envConfig.ts';
+import { loadAndValidateEnv, resolveWritableDataDir } from './envConfig.ts';
 
-const BACKUPS_DIR = path.resolve(process.cwd(), 'server', 'data', 'backups');
+function getBackupsDir(): string {
+  return path.resolve(resolveWritableDataDir(), 'backups');
+}
 
 const TENANT_COLLECTIONS = [
   'vendors',
@@ -141,15 +143,17 @@ function getBackupKeyBuffer(): Buffer {
 }
 
 function ensureBackupsDir(): void {
-  if (!fs.existsSync(BACKUPS_DIR)) {
-    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  const dir = getBackupsDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 }
 
 function safeBackupPath(fileName: string): string {
+  const dir = getBackupsDir();
   const clean = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const resolved = path.resolve(BACKUPS_DIR, clean);
-  if (!resolved.startsWith(BACKUPS_DIR + path.sep)) {
+  const resolved = path.resolve(dir, clean);
+  if (!resolved.startsWith(dir + path.sep)) {
     throw new Error('Invalid backup path.');
   }
   return resolved;
