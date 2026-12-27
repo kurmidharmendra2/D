@@ -12,7 +12,16 @@ import {
   verifySessionToken,
 } from './erpStore.ts';
 import { createDistributedRateLimiter, getRateLimiterStatus } from './rateLimiter.ts';
-import { checkPostgresHealth, getPostgresReadinessStatus } from './pgAdapter.ts';
+import {
+  checkPostgresHealth,
+  getPostgresReadinessStatus,
+  getPostgresSchemaCheck,
+} from './pgAdapter.ts';
+import {
+  installJsonResponseNormalizer,
+  sendApiError,
+  sendClassifiedApiError,
+} from './apiResponse.ts';
 
 dotenv.config();
 
@@ -22,6 +31,8 @@ export function createExpressApp(): express.Express {
   app.set('trust proxy', process.env.VERCEL === '1' ? 1 : initialCfg.trustProxyHops);
 
   app.use(express.json({ limit: '15mb' }));
+
+  installJsonResponseNormalizer(app);
 
   // Security headers, strict CORS allowlist (no wildcard '*'), & no-cache on all API endpoints
   app.use('/api', (req, res, next) => {
@@ -98,17 +109,23 @@ export function createExpressApp(): express.Express {
 
   app.get('/api/health', async (_req, res) => {
     const envCfg = loadAndValidateEnv();
+    let schemaCheck: Awaited<ReturnType<typeof getPostgresSchemaCheck>> | undefined;
     if (envCfg.databaseUrl && _req.query.checkDb === '1') {
       await checkPostgresHealth();
+      schemaCheck = await getPostgresSchemaCheck();
     }
+    const pgStatus = getPostgresReadinessStatus();
     const persistence = getPersistenceStatus();
     res.json({
       ok: true,
+      success: true,
       service: 'dharmendra-erp-api',
       runtime: process.env.VERCEL === '1' ? 'vercel-serverless' : 'node-server',
       env: envCfg.appEnv,
       timestamp: new Date().toISOString(),
-      postgres: getPostgresReadinessStatus().driverStatus,
+      postgres: pgStatus.driverStatus,
+      ...(pgStatus.lastError ? { postgresHint: pgStatus.lastError } : {}),
+      ...(schemaCheck ? { schema: schemaCheck } : {}),
       persistenceMode: persistence.mode,
       pgVersion: persistence.pgVersion,
       rateLimiter: getRateLimiterStatus().mode,
@@ -168,6 +185,20 @@ export function createExpressApp(): express.Express {
     });
   });
 
+  // Guaranteed JSON 404 for unmatched /api/* routes (prevents Vite SPA HTML fallback on unknown API paths)
+  app.use('/api', (req, res) => {
+    sendApiError(res, 404, 'NOT_FOUND', `API endpoint not found: ${req.method} ${req.path || ''}`);
+  });
+
+  // Global JSON error handler (catches body-parser SyntaxError/413, thrown route errors, and async rejections)
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    sendClassifiedApiError(req, res, err, 'express_error_middleware');
+  });
+
   return app;
 }
 
@@ -185,7 +216,11 @@ export async function ensureAppReady(): Promise<void> {
         }
       }
       await initializeErpStore();
-    })();
+    })().catch((err) => {
+      // Reset so subsequent requests can retry cleanly after a transient DB outage
+      initPromise = null;
+      throw err;
+    });
   }
   await initPromise;
 }

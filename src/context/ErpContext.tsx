@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { buildPrivilegesForRole } from '../data/erpDemoSeed';
 import { setDemoWatermarkActive } from '../utils/erpPdfExcel';
+import { parseApiResponse } from '../utils/safeFetchJson';
 import {
   hasRbacPermission,
   mapModuleKeyToRbacId,
@@ -1522,9 +1523,9 @@ async function apiJson<T>(url: string, options: RequestInit & { token?: string |
     headers.Authorization = `Bearer ${options.token}`;
   }
   const res = await fetch(url, { ...options, headers, credentials: 'include' });
-  const json = await res.json().catch(() => ({ ok: false, error: 'Invalid server response' }));
-  if (!res.ok || json.ok === false) {
-    throw new Error(json.error || `Request failed (${res.status})`);
+  const json = await parseApiResponse<T>(res);
+  if (!res.ok || json.ok === false || json.success === false) {
+    throw new Error(json.error || `Request failed (HTTP ${res.status}).`);
   }
   return json as T;
 }
@@ -1873,11 +1874,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsBusy(true);
       const res = await fetch('/api/auth/login-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify(input),
       });
-      const json = (await res.json().catch(() => ({ ok: false, error: 'Invalid server response' }))) as {
+      const json = (await parseApiResponse(res)) as {
         ok?: boolean;
+        success?: boolean;
         token?: string;
         user?: ErpUser;
         error?: string;
@@ -2059,6 +2065,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await apiJson<{ ok: true; audioBase64: string; mimeType: string }>('/api/assistant/tts', {
         method: 'POST',
+        token: authToken ?? undefined,
         body: JSON.stringify(input),
       });
       return { ok: true, audioBase64: res.audioBase64, mimeType: res.mimeType };
@@ -2860,20 +2867,31 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/erp/scan/resolve', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({ orgId: activeOrgId, ...input }),
       });
-      const data = await res.json().catch(() => ({ ok: false, error: 'Invalid server response.' }));
+      const data = await parseApiResponse<{
+        ok?: boolean;
+        crossTenant?: boolean;
+        error?: string;
+        entityType?: ScanEntityType;
+        entity?: unknown;
+        guardrails?: Record<string, number | boolean | null | undefined>;
+        extras?: Record<string, unknown>;
+        scanAuditLog?: ScanAuditLogEntry;
+      }>(res);
       if (data.scanAuditLog) {
         setWorkspace((prev) => ({
           ...prev,
           scanAuditLogs: [data.scanAuditLog as ScanAuditLogEntry, ...(prev.scanAuditLogs ?? [])].slice(0, 500),
         }));
       }
-      return data;
+      return { ...data, ok: Boolean(data.ok) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Scan lookup failed.' };
     }

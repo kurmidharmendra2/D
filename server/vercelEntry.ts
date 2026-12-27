@@ -5,42 +5,138 @@ import {
   flushPendingPostgresWrites,
   refreshStoreFromPostgresIfStale,
 } from './app.ts';
+import { classifyServerError, resolveRequestId, sanitizeErrorForLog } from './apiResponse.ts';
 
-const app = createExpressApp();
+let cachedApp: ReturnType<typeof createExpressApp> | null = null;
+let cachedAppInitError: unknown = null;
+
+function getOrCreateApp() {
+  if (cachedApp) return cachedApp;
+  try {
+    cachedApp = createExpressApp();
+    cachedAppInitError = null;
+    return cachedApp;
+  } catch (err) {
+    cachedAppInitError = err;
+    throw err;
+  }
+}
+
+// Eager init wrapped safely so missing/invalid env vars never crash module import with HTML 500
+try {
+  cachedApp = createExpressApp();
+} catch (err) {
+  cachedAppInitError = err;
+  console.error(`[Dharmendra ERP Vercel Init Error] ${sanitizeErrorForLog(err)}`);
+}
+
+function writeJsonFallback(
+  req: Request,
+  res: Response,
+  err: unknown,
+  area: string
+): void {
+  const requestId = resolveRequestId(req);
+  const classified = classifyServerError(err);
+  console.error(
+    JSON.stringify({
+      ts: new Date().toISOString(),
+      scope: 'erp_vercel_handler_error',
+      area,
+      requestId,
+      method: req.method,
+      path: String(req.url || '').split('?')[0],
+      status: classified.status,
+      code: classified.code,
+      detail: sanitizeErrorForLog(err),
+    })
+  );
+  if (res.headersSent) return;
+  try {
+    res.statusCode = classified.status;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.end(
+      JSON.stringify({
+        ok: false,
+        success: false,
+        code: classified.code,
+        error: classified.message,
+        requestId,
+      })
+    );
+  } catch {
+    // Response stream already closed
+  }
+}
 
 export default async function handler(req: Request, res: Response): Promise<void> {
-  await ensureAppReady();
-  await refreshStoreFromPostgresIfStale(2000);
+  const cleanUrl = String(req.url || '').split('?')[0];
+  const isHealthCheck = cleanUrl === '/api/health';
 
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    res.once('finish', done);
-    res.once('close', done);
-    res.once('error', (err) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
-    });
-    app(req, res, (err?: unknown) => {
-      if (err) {
+  let app: ReturnType<typeof createExpressApp>;
+  try {
+    app = cachedApp ?? getOrCreateApp();
+  } catch (err) {
+    writeJsonFallback(req, res, cachedAppInitError ?? err, 'app_bootstrap');
+    return;
+  }
+
+  // Always allow /api/health to respond with live diagnostics even if DB is currently unreachable
+  if (!isHealthCheck) {
+    try {
+      await ensureAppReady();
+      await refreshStoreFromPostgresIfStale(2000);
+    } catch (err) {
+      writeJsonFallback(req, res, err, 'store_init_or_refresh');
+      return;
+    }
+  }
+
+  try {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      res.once('finish', done);
+      res.once('close', done);
+      res.once('error', (err) => {
+        console.warn(`[Dharmendra ERP Vercel Stream Error] ${sanitizeErrorForLog(err)}`);
+        done();
+      });
+      app(req, res, (err?: unknown) => {
+        if (err) {
+          writeJsonFallback(req, res, err, 'express_dispatch');
+          done();
+          return;
+        }
         if (!res.headersSent) {
-          res.status(500).json({ ok: false, error: 'Internal server error.' });
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(
+            JSON.stringify({
+              ok: false,
+              success: false,
+              code: 'NOT_FOUND',
+              error: 'API endpoint not found.',
+            })
+          );
         }
         done();
-        return;
-      }
-      if (!res.headersSent) {
-        res.status(404).json({ ok: false, error: 'API endpoint not found.' });
-      }
-      done();
+      });
     });
-  });
+  } catch (err) {
+    writeJsonFallback(req, res, err, 'request_execution');
+    return;
+  }
 
   // Ensure any Supabase PostgreSQL state write finishes before Vercel freezes the lambda
-  await flushPendingPostgresWrites();
+  try {
+    await flushPendingPostgresWrites();
+  } catch (err) {
+    console.warn(`[Dharmendra ERP Vercel Flush Warning] ${sanitizeErrorForLog(err)}`);
+  }
 }

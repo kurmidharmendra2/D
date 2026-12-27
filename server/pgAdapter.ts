@@ -44,12 +44,52 @@ function sanitizePgError(err: unknown): string {
     .slice(0, 240);
 }
 
-function buildSslOption(connectionString: string): false | { rejectUnauthorized: boolean } {
+function resolveSslCa(): string | undefined {
+  const raw = (process.env.PG_SSL_CA || '').trim();
+  if (!raw) return undefined;
+  if (raw.includes('BEGIN CERTIFICATE')) return raw.replace(/\\n/g, '\n');
+  try {
+    const decoded = Buffer.from(raw, 'base64').toString('utf8');
+    if (decoded.includes('BEGIN CERTIFICATE')) return decoded;
+  } catch {
+    // Ignore invalid base64
+  }
+  return undefined;
+}
+
+function stripSslModeIfOverridden(connectionString: string): string {
   const mode = (process.env.PG_SSL_MODE || '').trim().toLowerCase();
+  if (!mode && !process.env.PG_SSL_CA) return connectionString;
+  try {
+    const url = new URL(connectionString);
+    url.searchParams.delete('sslmode');
+    return url.toString();
+  } catch {
+    return connectionString;
+  }
+}
+
+function buildSslOption(
+  connectionString: string
+): false | { rejectUnauthorized: boolean; ca?: string } {
+  const mode = (process.env.PG_SSL_MODE || '').trim().toLowerCase();
+  const ca = resolveSslCa();
   if (mode === 'disable') return false;
-  if (mode === 'require-no-verify') return { rejectUnauthorized: false };
-  if (/localhost|127\.0\.0\.1/i.test(connectionString) && mode !== 'require') return false;
+  if (ca) return { rejectUnauthorized: true, ca };
+  if (mode === 'require-no-verify' || mode === 'no-verify') {
+    return { rejectUnauthorized: false };
+  }
+  if (/localhost|127\.0\.0\.1/i.test(connectionString) && mode !== 'require' && mode !== 'verify-full') {
+    return false;
+  }
   return { rejectUnauthorized: true };
+}
+
+function enhancePgErrorHint(sanitized: string): string {
+  if (/SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_GET_ISSUER_CERT/i.test(sanitized)) {
+    return `${sanitized} (Hint: set PG_SSL_CA or PG_SSL_MODE=require-no-verify for Supabase pooler TLS)`;
+  }
+  return sanitized;
 }
 
 export function getPgPool(): pg.Pool | null {
@@ -63,7 +103,7 @@ export function getPgPool(): pg.Pool | null {
   const max = Number.isInteger(maxParsed) && maxParsed >= 1 && maxParsed <= 100 ? maxParsed : Number(defaultPoolMax);
 
   activePool = new Pool({
-    connectionString: cfg.databaseUrl,
+    connectionString: stripSslModeIfOverridden(cfg.databaseUrl),
     ssl: buildSslOption(cfg.databaseUrl),
     max,
     idleTimeoutMillis: isVercel ? 10_000 : 30_000,
@@ -73,7 +113,7 @@ export function getPgPool(): pg.Pool | null {
   });
   activePool.on('error', (err) => {
     lastConnectionStatus = 'ERROR';
-    lastConnectionError = sanitizePgError(err);
+    lastConnectionError = enhancePgErrorHint(sanitizePgError(err));
   });
   return activePool;
 }
@@ -100,10 +140,67 @@ export async function checkPostgresHealth(): Promise<{ ok: boolean; latencyMs?: 
     lastConnectionError = undefined;
     return { ok: true, latencyMs: Date.now() - start };
   } catch (err) {
-    const safeErr = sanitizePgError(err);
+    const safeErr = enhancePgErrorHint(sanitizePgError(err));
     lastConnectionStatus = 'ERROR';
     lastConnectionError = safeErr;
     return { ok: false, error: safeErr };
+  }
+}
+
+export interface PgSchemaCheckResult {
+  checked: boolean;
+  runtimeStateTable: boolean;
+  organisationsRegistryTable: boolean;
+  usersRegistryTable: boolean;
+  coreOrganisationsTable: boolean;
+  error?: string;
+}
+
+/**
+ * Non-destructive schema readiness check for /api/health?checkDb=1 diagnostics.
+ */
+export async function getPostgresSchemaCheck(): Promise<PgSchemaCheckResult> {
+  const pool = getPgPool();
+  if (!pool) {
+    return {
+      checked: false,
+      runtimeStateTable: false,
+      organisationsRegistryTable: false,
+      usersRegistryTable: false,
+      coreOrganisationsTable: false,
+      error: 'DATABASE_URL is not configured.',
+    };
+  }
+  try {
+    const res = await pool.query<{
+      rt: string | null;
+      org_reg: string | null;
+      usr_reg: string | null;
+      core_org: string | null;
+    }>(`
+      SELECT
+        to_regclass('public.erp_runtime_state')::text AS rt,
+        to_regclass('public.erp_organisations_registry')::text AS org_reg,
+        to_regclass('public.erp_users_registry')::text AS usr_reg,
+        to_regclass('public.organisations')::text AS core_org
+    `);
+    const row = res.rows[0];
+    return {
+      checked: true,
+      runtimeStateTable: Boolean(row?.rt),
+      organisationsRegistryTable: Boolean(row?.org_reg),
+      usersRegistryTable: Boolean(row?.usr_reg),
+      coreOrganisationsTable: Boolean(row?.core_org),
+    };
+  } catch (err) {
+    return {
+      checked: false,
+      runtimeStateTable: false,
+      organisationsRegistryTable: false,
+      usersRegistryTable: false,
+      coreOrganisationsTable: false,
+      error: enhancePgErrorHint(sanitizePgError(err)),
+    };
   }
 }
 
@@ -170,7 +267,7 @@ export async function runPostgresMigrations(options?: {
   }
 
   const client = new pg.Client({
-    connectionString: migrationConnStr,
+    connectionString: stripSslModeIfOverridden(migrationConnStr),
     ssl: buildSslOption(migrationConnStr),
     connectionTimeoutMillis: 15_000,
     application_name: 'dharmendra-erp-migrator',

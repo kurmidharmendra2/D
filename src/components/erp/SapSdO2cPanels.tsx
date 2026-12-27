@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 import {
   AlertTriangle,
   BarChart3,
@@ -77,13 +78,15 @@ export const SdCockpitAiPanel: React.FC = () => {
     try {
       const res = await fetch('/api/sd/ai-query', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({ orgId: activeOrgId, question }),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ answer?: string; error?: string }>(res);
       setAiAnswer(json.answer || json.error || 'No response.');
     } catch {
       setAiAnswer('Unable to reach Sales Intelligence endpoint right now.');

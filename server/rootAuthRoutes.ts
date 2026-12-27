@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response, Router } from 'express';
+import { asyncHandler } from './apiResponse.ts';
 import { buildPrivilegesForRole } from '../src/data/erpDemoSeed.ts';
 import type { ErpDatabaseState, ErpUser, RootSecurityProfileState } from '../src/types/erp.ts';
 import { loadAndValidateEnv } from './envConfig.ts';
@@ -225,7 +226,7 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
   });
 
   // 2. One-Time First-Run Bootstrap Claim (ONLY when uninitialized — never creates duplicate root!)
-  router.post('/root-auth/bootstrap-claim', async (req, res) => {
+  router.post('/root-auth/bootstrap-claim', asyncHandler(async (req, res) => {
     const clientIp = resolveTrustedClientIp(req);
     if (!allowRate(`root-bootstrap:${clientIp}`, 5, 15 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many bootstrap attempts. Wait 15 minutes.' });
@@ -360,10 +361,10 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
         accountId: rootUser.id,
       });
     });
-  });
+  }));
 
   // 3. Step 1: Super-Super Admin Login (Email/Mobile + Password -> MFA challenge or MFA-setup session)
-  router.post('/root-auth/login', async (req, res) => {
+  router.post('/root-auth/login', asyncHandler(async (req, res) => {
     const clientIp = resolveTrustedClientIp(req);
     if (!allowRate(`root-login:${clientIp}`, 12, 10 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many sign-in attempts. Wait before retrying.' });
@@ -516,10 +517,10 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
         user: sanitizeUserForClient(cleanedRoot),
       });
     });
-  });
+  }));
 
   // 4. Step 2: Verify MFA Challenge (TOTP with replay protection OR single-use Backup Recovery Code)
-  router.post('/root-auth/verify-mfa', async (req, res) => {
+  router.post('/root-auth/verify-mfa', asyncHandler(async (req, res) => {
     const clientIp = resolveTrustedClientIp(req);
     if (!allowRate(`root-mfa:${clientIp}`, 10, 5 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many MFA verification attempts. Wait 5 minutes.' });
@@ -674,10 +675,10 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
       res.setHeader('Set-Cookie', buildSessionCookieHeader(token));
       res.json({ ok: true, usedRecoveryCode: usedRecovery, token, user: sanitizeUserForClient(cleanedRoot) });
     });
-  });
+  }));
 
   // 5. Non-Enumerating Forgot Password Initiation (real SMTP / Fast2SMS dispatch when configured)
-  router.post('/root-auth/recovery/initiate', async (req, res) => {
+  router.post('/root-auth/recovery/initiate', asyncHandler(async (req, res) => {
     const clientIp = resolveTrustedClientIp(req);
     if (!allowRate(`root-rec-init:${clientIp}`, 4, 15 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many recovery requests. Please wait 15 minutes.' });
@@ -744,10 +745,10 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
       deliveryStatus: dispatchResult.status,
       hintAvailable: Boolean(sec.recoveryHint),
     });
-  });
+  }));
 
   // 6. Complete Recovery (Short-lived OTP + MFA/Recovery-Code fallback + Strong Password + Session Revocation)
-  router.post('/root-auth/recovery/complete', async (req, res) => {
+  router.post('/root-auth/recovery/complete', asyncHandler(async (req, res) => {
     const clientIp = resolveTrustedClientIp(req);
     if (!allowRate(`root-rec-comp:${clientIp}`, 6, 15 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many recovery attempts. Wait 15 minutes.' });
@@ -906,7 +907,7 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
           : 'Password reset complete. All prior sessions revoked. Sign in with your new password.',
       });
     });
-  });
+  }));
 
   // 7. Profile -> Security & Account Recovery (GET)
   router.get('/root-auth/profile', requireAuth, requireRootOnly, (req: AuthedRequest, res) => {

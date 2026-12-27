@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 const HERO_IMG_PATH = '/src/assets/images/erp_promo_hero_1797614949066.jpg';
 const OPS_IMG_PATH = '/src/assets/images/erp_logistics_operations_1797614950233.jpg';
@@ -172,8 +173,8 @@ export const AuthPortal: React.FC<{
     if (!showSuperAdminModal) return;
     setSaError('');
     setSaStatusMsg('');
-    void fetch('/api/root-auth/status')
-      .then((r) => r.json())
+    void fetch('/api/root-auth/status', { credentials: 'include' })
+      .then((r) => parseApiResponse(r))
       .then((data) => {
         if (data?.ok) {
           setSaBootstrapRequired(Boolean(data.bootstrapRequired));
@@ -339,7 +340,14 @@ export const AuthPortal: React.FC<{
           code: saMfaCode.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse<{
+        ok?: boolean;
+        token?: string;
+        user?: Parameters<typeof completeExternalLogin>[1];
+        usedRecoveryCode?: boolean;
+        error?: string;
+        code?: string;
+      }>(res);
       if (!res.ok || !data.ok || !data.token || !data.user) {
         if (data?.code === 'MFA_KEY_MISMATCH') {
           setSaMfaKeyMismatch(true);
@@ -383,7 +391,7 @@ export const AuthPortal: React.FC<{
           password: saPassword,
         }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse<{ ok?: boolean; error?: string; message?: string }>(res);
       if (!res.ok || !data.ok) {
         setSaError(data.error || 'Bootstrap initialization failed.');
         return;
@@ -411,13 +419,15 @@ export const AuthPortal: React.FC<{
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({ identifier: saIdentifier.trim() }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse<{ ok?: boolean; error?: string; message?: string }>(res);
       if (!res.ok || !data.ok) {
         setSaError(data.error || 'Could not initiate recovery.');
         return;
       }
       setSaRecInitiated(true);
-      setSaStatusMsg(data.message);
+      setSaStatusMsg(
+        data.message || 'If the registered contact matches a protected root account, a recovery code has been prepared.'
+      );
     } catch {
       setSaError('Unable to reach recovery service.');
     } finally {
@@ -442,7 +452,13 @@ export const AuthPortal: React.FC<{
           ...(saConfirmResetMfa ? { resetUnreadableMfa: true } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse<{
+        ok?: boolean;
+        error?: string;
+        code?: string;
+        canResetWithOtp?: boolean;
+        message?: string;
+      }>(res);
       if (!res.ok || !data.ok) {
         if (data.code === 'MFA_KEY_MISMATCH' && data.canResetWithOtp) {
           setSaCanResetUnreadableMfa(true);

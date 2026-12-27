@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
+import { asyncHandler, sendClassifiedApiError } from './apiResponse.ts';
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import { ALL_MODULES, buildPrivilegesForRole, createDemoSeedData } from '../src/data/erpDemoSeed.ts';
@@ -258,6 +259,7 @@ function logAuthDiag(event: AuthDiagEvent): void {
 }
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  try {
   const reqId = resolveCorrelationId(req);
   const pathLabel = req.originalUrl?.split('?')[0] || req.path || '';
   const header = req.headers.authorization ?? '';
@@ -466,6 +468,9 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   req.authClaims = claims;
   req.authUser = user;
   next();
+  } catch (err) {
+    sendClassifiedApiError(req, res, err, 'require_auth');
+  }
 }
 
 function resolveEffectiveOrg(user: ErpUser, requestedOrgId?: string): string {
@@ -518,7 +523,7 @@ export function createErpRouter(): express.Router {
   const router = express.Router();
 
   // Public organisation directory metadata (always refreshes from PostgreSQL when configured; zero secrets)
-  router.get('/auth/organisations', async (_req, res) => {
+  router.get('/auth/organisations', asyncHandler(async (_req, res) => {
     await refreshStoreFromPostgresIfStale(0, true);
     const db = getErpStoreSync();
     res.json({
@@ -532,10 +537,10 @@ export function createErpRouter(): express.Router {
         enabledModules: o.enabledModules,
       })),
     });
-  });
+  }));
 
   // Alias kept for older client startup calls (returns org list only, no gateway/OTP secrets)
-  router.get('/auth/gateway-status', async (_req, res) => {
+  router.get('/auth/gateway-status', asyncHandler(async (_req, res) => {
     await refreshStoreFromPostgresIfStale(0, true);
     const db = getErpStoreSync();
     res.json({
@@ -549,7 +554,7 @@ export function createErpRouter(): express.Router {
         enabledModules: o.enabledModules,
       })),
     });
-  });
+  }));
 
   // Strict Password-Only Login with Organisation ID, Approval Gate, Atomic Lockout Mutex & 3-Attempt / 3-Hour Lockout
   router.post('/auth/login-password', async (req, res) => {
@@ -796,8 +801,8 @@ export function createErpRouter(): express.Router {
           user: sanitizeUserForClient(cleanedUser),
         });
       });
-    } catch {
-      res.status(400).json({ ok: false, error: 'Unable to process login request.' });
+    } catch (err) {
+      sendClassifiedApiError(req, res, err, 'auth_login_password');
     }
   });
 
@@ -1332,7 +1337,7 @@ export function createErpRouter(): express.Router {
   });
 
   // Super-Super Developer: Register New Organisation with Exact 12 Industry Presets & Primary Org Admin
-  router.post('/erp/organisations', requireAuth, async (req: AuthedRequest, res) => {
+  router.post('/erp/organisations', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const reqId = resolveCorrelationId(req);
     const actor = req.authUser!;
     const envCfg = loadAndValidateEnv();
@@ -1623,7 +1628,7 @@ export function createErpRouter(): express.Router {
       data: filterWorkspacePayloadByRbac(latestDb, actor, resolveEffectiveOrg(actor, cleanOrgId)),
       message: `Organisation ${cleanOrgId} (${industry}) registered with primary Admin ${adminName}.`,
     });
-  });
+  }));
 
   // Super-Super Developer: Bulk Inventory Upload (Exact WarehouseStockBatch + Organisation_ID schema)
   router.post('/erp/inventory/bulk-import', requireAuth, (req: AuthedRequest, res) => {
@@ -1935,7 +1940,7 @@ export function createErpRouter(): express.Router {
   });
 
   // Direct Registration by Organisation Admin (Immediately ACTIVE)
-  router.post('/erp/users/direct-create', requireAuth, async (req: AuthedRequest, res) => {
+  router.post('/erp/users/direct-create', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const reqId = resolveCorrelationId(req);
     const envCfg = loadAndValidateEnv();
@@ -2123,7 +2128,7 @@ export function createErpRouter(): express.Router {
         ? `Created ${newUser.name} (ACTIVE) with your 8-character password.`
         : `Created ${newUser.name} (ACTIVE). Share the one-time activation token securely so they can set their own password before ${new Date(issued!.expiresAt).toLocaleString()}.`,
     });
-  });
+  }));
 
   // User-Requested Registration (Any active non-guest user submits -> PENDING_ADMIN_APPROVAL)
   router.post('/erp/user-requests', requireAuth, (req: AuthedRequest, res) => {
@@ -2380,7 +2385,7 @@ export function createErpRouter(): express.Router {
   });
 
   // Admin RBAC User Directory — Strictly restricted to SUPER_ADMIN or SUPER_SUPER_DEVELOPER
-  router.get('/erp/users', requireAuth, async (req: AuthedRequest, res) => {
+  router.get('/erp/users', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     if (!user.isSuperDeveloper && !user.isSuperAdmin && user.roleTemplate !== 'SUPER_ADMIN') {
       res.status(403).json({
@@ -2396,7 +2401,7 @@ export function createErpRouter(): express.Router {
       .filter((u) => !u.isSuperDeveloper && u.organisation_id === effectiveOrgId)
       .map(sanitizeUserForClient);
     res.json({ ok: true, storageMode: getPersistenceStatus().mode, users });
-  });
+  }));
 
   // Approve Pending User (handles both PENDING_APPROVAL and PENDING_ADMIN_APPROVAL)
   router.post('/erp/users/:userId/approve', requireAuth, (req: AuthedRequest, res) => {
@@ -2652,7 +2657,7 @@ export function createErpRouter(): express.Router {
   });
 
   // ---------------- SUPER ADMIN DYNAMIC SCHEMA, PRESETS & ENABLED MODULES ----------------
-  router.put('/erp/organisations/:orgId/schema', requireAuth, async (req: AuthedRequest, res) => {
+  router.put('/erp/organisations/:orgId/schema', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (!actor.isSuperDeveloper && !actor.isSuperAdmin && actor.roleTemplate !== 'SUPER_ADMIN') {
       res.status(403).json({ ok: false, error: 'Super Admin access required to customize organisation schema.' });
@@ -2839,7 +2844,7 @@ export function createErpRouter(): express.Router {
         : 'Organisation schema, labels & layout customization saved.',
       data: filterWorkspacePayloadByRbac(latestDb, actor, org.organisation_id),
     });
-  });
+  }));
 
   // ---------------- UNIVERSAL DOCUMENT UPLOAD & IMMUTABLE AUDIT TRAIL ----------------
   router.get('/erp/documents', requireAuth, (req: AuthedRequest, res) => {
@@ -4673,6 +4678,7 @@ export function createErpRouter(): express.Router {
       if (!apiKey) {
         res.status(503).json({
           ok: false,
+          code: 'AI_NOT_CONFIGURED',
           error: 'AI assistant service is not configured on this server.',
         });
         return;
@@ -4979,11 +4985,11 @@ Screen context: module=${currentModule}, authenticated=${isAuthenticated}, role=
     } catch (err) {
       const isTimeout = err instanceof Error && err.message === 'AI_REQUEST_TIMEOUT';
       if (isTimeout) {
-        res.status(504).json({ ok: false, error: 'AI assistant request timed out. Please try again.' });
+        res.status(504).json({ ok: false, code: 'AI_TIMEOUT', error: 'AI assistant request timed out. Please try again.' });
         return;
       }
       // Never leak raw upstream API errors or credentials to clients
-      res.status(502).json({ ok: false, error: 'AI assistant service is temporarily unavailable.' });
+      res.status(502).json({ ok: false, code: 'AI_UPSTREAM_ERROR', error: 'AI assistant service is temporarily unavailable.' });
     }
   });
 
@@ -5054,7 +5060,7 @@ Screen context: module=${currentModule}, authenticated=${isAuthenticated}, role=
 
       const audioAi = getAudioAi();
       if (!audioAi) {
-        res.status(503).json({ ok: false, error: 'Voice synthesis service is not configured.' });
+        res.status(503).json({ ok: false, code: 'AI_NOT_CONFIGURED', error: 'Voice synthesis service is not configured.' });
         return;
       }
 
