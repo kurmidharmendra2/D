@@ -52,6 +52,7 @@ async function run() {
   };
 
   let server: http.Server | null = null;
+  const EXPECTED_CHECKS = 10;
   let passed = 0;
 
   try {
@@ -449,7 +450,8 @@ async function run() {
     // Ensure no unused hashSecret import warning
     assert(typeof hashSecret === 'function');
 
-    console.log(`PASS: ${passed}/9 permanentPersistence assertions passed.`);
+    assert.equal(passed, EXPECTED_CHECKS, 'permanentPersistence check count drifted from EXPECTED_CHECKS');
+    console.log(`PASS: ${passed}/${EXPECTED_CHECKS} permanentPersistence assertions passed.`);
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
