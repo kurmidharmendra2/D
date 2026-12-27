@@ -74,7 +74,7 @@ async function main() {
   const runtimeRes = await saveRuntimeStateToPostgresChecked('primary', db, {
     mergeFn: mergeConcurrentErpStates,
   });
-  if (!runtimeRes.ok) {
+  if (runtimeRes.ok === false) {
     throw new Error(`Failed to merge into public.erp_runtime_state: ${runtimeRes.error}`);
   }
   console.log(
@@ -95,7 +95,7 @@ async function main() {
       createdByUserId: org.createdByUserId,
       createdAt: org.createdAt,
     });
-    if (!res.ok) {
+    if (res.ok === false) {
       throw new Error(`Failed syncing organisation ${org.organisation_id}: ${res.error}`);
     }
     orgsSynced += 1;
@@ -105,7 +105,7 @@ async function main() {
   let usersSynced = 0;
   for (const user of runtimeRes.mergedPayload.users ?? []) {
     const res = await upsertUserToPostgres(user);
-    if (!res.ok) {
+    if (res.ok === false) {
       throw new Error(`Failed syncing user ${user.id}: ${res.error}`);
     }
     usersSynced += 1;

@@ -369,7 +369,7 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
     } else if (pgResult.status === 'OK' && !pgResult.found) {
       postgresTableEmpty = true;
       lastPgLoadError = null;
-    } else {
+    } else if (pgResult.status === 'ERROR') {
       postgresLoadFailed = true;
       lastPgLoadError = pgResult.error;
       // CRITICAL DATA-LOSS GUARD: NEVER overwrite PostgreSQL with demo seed data after a failed read!

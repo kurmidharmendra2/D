@@ -117,7 +117,7 @@ async function run() {
         mustChangePassword: false,
         failedLoginAttempts: 0,
         lockedUntil: null,
-        privileges: db0.users[0]?.privileges || {},
+        privileges: db0.users[0].privileges,
         createdAt: new Date().toISOString(),
       };
       saveErpStore({ ...db0, users: [...db0.users, orgAdmin] });

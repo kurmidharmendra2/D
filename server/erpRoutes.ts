@@ -316,7 +316,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     }
   }
   const verification = verifySessionTokenDetailed(token);
-  if (!verification.valid) {
+  if (verification.valid === false) {
     const isVercelEphemeralMismatch =
       verification.reason === 'SIGNATURE_INVALID' &&
       process.env.VERCEL === '1' &&
@@ -355,7 +355,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     path: pathLabel,
     ip: resolveTrustedClientIp(req),
   });
-  if (!resolution.ok) {
+  if (resolution.ok === false) {
     logAuthDiag({
       reqId,
       method: req.method,
@@ -846,7 +846,7 @@ export function createErpRouter(): express.Router {
 
     const db = getErpStoreSync();
     const tokenCheck = verifyActivationToken(db, token);
-    if (!tokenCheck.valid) {
+    if (tokenCheck.valid === false) {
       const reasonMsg =
         tokenCheck.reason === 'EXPIRED'
           ? 'Activation token has expired. Request a new activation link from your Organisation Admin.'
