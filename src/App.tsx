@@ -960,7 +960,7 @@ const ErpWorkspaceShell: React.FC = () => {
           </div>
 
           {/* Centralized Global Search (Ctrl+K) */}
-          <div className="relative flex-1 max-w-md">
+          <div className="relative flex-1 min-w-36 max-w-md">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               ref={searchInputRef}
@@ -983,7 +983,7 @@ const ErpWorkspaceShell: React.FC = () => {
               </button>
             )}
             {searchFocused && globalQuery.trim().length < 2 && recentSearches.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-40 p-3 space-y-2">
+              <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:w-96 mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-40 p-3 space-y-2">
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Recent Searches</div>
                 <div className="flex flex-wrap gap-1.5">
                   {recentSearches.map((term) => (
@@ -1003,7 +1003,7 @@ const ErpWorkspaceShell: React.FC = () => {
               </div>
             )}
             {searchResults.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-40 divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
+              <div className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:w-96 mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-40 divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
                 {searchResults.map((hit) => (
                   <button
                     key={`${hit.module}-${hit.tag}-${hit.id}`}

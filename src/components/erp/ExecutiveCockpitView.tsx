@@ -521,8 +521,8 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
     <div className="space-y-6">
       {/* Premium Personalized Welcome Banner */}
       <div className="rounded-xl bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 text-white border border-slate-800 p-5 sm:p-6 shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
-          <div className="space-y-1.5 min-w-0">
+        <div className="flex flex-col 2xl:flex-row 2xl:items-center 2xl:justify-between gap-5">
+          <div className="space-y-1.5 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-xs text-sky-300/90">
               <span>{activeOrganisation?.name ?? 'Enterprise Workspace'}</span>
               <span aria-hidden="true">·</span>
