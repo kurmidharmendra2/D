@@ -28,8 +28,8 @@ Add these under **Vercel Project → Settings → Environment Variables** (never
 | `APP_ENV` | `production` | Yes |
 | `NODE_ENV` | `production` | Yes |
 | `STRICT_PRODUCTION_SECRETS` | `true` (once all keys below are set) | Recommended |
-| `DATABASE_URL` | Supabase **Session pooler** URI (`aws-1-eu-west-1.pooler.supabase.com:5432`, IPv4 compatible) or Transaction pooler (`:6543`) with your DB password | Yes |
-| `DIRECT_DATABASE_URL` | Supabase direct URI (if IPv4 add-on enabled) or same Session pooler URI for migrations | Recommended |
+| `DATABASE_URL` | Supabase **Transaction pooler** (`postgresql://postgres.wchqyqqheljdlumzhetb:[YOUR-PASSWORD]@aws-1-eu-west-1.pooler.supabase.com:6543/postgres?pgbouncer=true`) or **Session pooler** (`:5432`, IPv4 compatible) | Yes |
+| `DIRECT_DATABASE_URL` | Supabase **Session pooler** (`aws-1-eu-west-1.pooler.supabase.com:5432`) for IPv4 migrations, or Direct URI (`db.wchqyqqheljdlumzhetb.supabase.co:5432`) if IPv4 add-on is enabled | Recommended |
 | `PG_SSL_MODE` | `require` | Yes |
 | `PG_POOL_MAX` | `2` | Recommended |
 | `SESSION_SECRET` | Random >= 32 chars (`openssl rand -hex 32`) — **keep identical to your existing MFA key, or put old key in `SESSION_PREVIOUS_SECRETS`** | Yes |
@@ -37,7 +37,9 @@ Add these under **Vercel Project → Settings → Environment Variables** (never
 | `SESSION_PREVIOUS_SECRETS` | Optional previous key(s) during rotation | During rotation |
 | `BACKUP_ENCRYPTION_KEY` | Random >= 32 chars (`openssl rand -hex 32`) | Yes |
 | `FRONTEND_URL` | Your exact Vercel domain, e.g. `https://your-app.vercel.app` (comma-separated if custom domain added) | Yes |
-| `SUPABASE_URL` | `https://pjtslamujnqhpxfrtkrn.supabase.co` | Optional |
+| `SUPABASE_URL` | `https://wchqyqqheljdlumzhetb.supabase.co` *(replaces earlier `pjtslamujnqhpxfrtkrn` if you switched projects)* | Optional |
+| `SUPABASE_PUBLISHABLE_KEY` | Your project's publishable key (`sb_publishable_...`) | Optional |
+| `SUPABASE_JWKS_URL` | `https://wchqyqqheljdlumzhetb.supabase.co/auth/v1/.well-known/jwks.json` | Optional |
 | `SMTP_HOST` | `smtp.gmail.com` | For Gmail OTP/recovery |
 | `SMTP_PORT` | `587` | For Gmail OTP/recovery |
 | `SMTP_SECURE` | `false` | For Gmail OTP/recovery |
