@@ -38,6 +38,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { I18nProvider, SUPPORTED_LANGUAGES, useI18n, type SupportedLanguage } from './context/I18nContext';
@@ -1158,6 +1159,7 @@ export function App() {
           <ErpWorkspaceShell />
         </ErpProvider>
       </I18nProvider>
+      <Analytics />
     </ErrorBoundary>
   );
 }
