@@ -75,7 +75,7 @@ async function run() {
     delete process.env.SESSION_PREVIOUS_SECRETS;
     process.env.BACKUP_ENCRYPTION_KEY = persistentBackupKey;
     delete process.env.DATABASE_URL;
-    process.env.VERCEL = '1';
+    process.env.VERCEL = '0';
     process.env.APP_ENV = 'test';
     clearEnvCache();
     resetStoreCacheForTests();

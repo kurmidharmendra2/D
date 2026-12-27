@@ -18,7 +18,10 @@ import type {
   UserPrivilegeMatrix,
 } from '../src/types/erp.ts';
 import { loadAndValidateEnv, resolveWritableDataDir } from './envConfig.ts';
-import { loadRuntimeStateFromPostgres, saveRuntimeStateToPostgres } from './pgAdapter.ts';
+import {
+  loadRuntimeStateFromPostgresDetailed,
+  saveRuntimeStateToPostgresChecked,
+} from './pgAdapter.ts';
 import {
   buildCfrPart11AuditMeta,
   hasRbacPermission,
@@ -65,6 +68,8 @@ let cachedDb: ErpDatabaseState | null = null;
 let cachedDbDir: string | null = null;
 let pendingPgWrite: Promise<boolean> | null = null;
 let lastPgHydrateAt = 0;
+let lastPgVersion = 0;
+let lastPgLoadError: string | null = null;
 const cachedSandboxDbs = new Map<DemoIndustryKey, ErpDatabaseState>();
 
 function ensureStoreDir() {
@@ -78,6 +83,133 @@ function ensureStoreDir() {
   }
 }
 
+export function isEphemeralVercelWithoutDb(): boolean {
+  return process.env.VERCEL === '1' && !loadAndValidateEnv().databaseUrl;
+}
+
+export function getPersistenceStatus(): {
+  mode:
+    | 'POSTGRES_AUTHORITATIVE'
+    | 'POSTGRES_LOAD_ERROR'
+    | 'VERCEL_MISSING_DATABASE_URL'
+    | 'LOCAL_DEV_STORE';
+  pgVersion: number;
+  lastLoadError: string | null;
+} {
+  const cfg = loadAndValidateEnv();
+  if (cfg.databaseUrl) {
+    return {
+      mode: lastPgLoadError ? 'POSTGRES_LOAD_ERROR' : 'POSTGRES_AUTHORITATIVE',
+      pgVersion: lastPgVersion,
+      lastLoadError: lastPgLoadError,
+    };
+  }
+  if (process.env.VERCEL === '1') {
+    return {
+      mode: 'VERCEL_MISSING_DATABASE_URL',
+      pgVersion: 0,
+      lastLoadError: 'DATABASE_URL is missing on Vercel serverless runtime.',
+    };
+  }
+  return { mode: 'LOCAL_DEV_STORE', pgVersion: 0, lastLoadError: null };
+}
+
+/**
+ * Merges a concurrently-committed PostgreSQL state with an incoming serverless write so
+ * organisations, users, cost centres, audit logs, and revoked session IDs created on
+ * another instance are NEVER silently erased by a stale read-modify-write.
+ */
+export function mergeConcurrentErpStates(
+  remote: ErpDatabaseState,
+  incoming: ErpDatabaseState
+): ErpDatabaseState {
+  const mergeByKey = <T>(
+    remoteArr: T[] | undefined,
+    incomingArr: T[] | undefined,
+    getKey: (item: T) => string,
+    preferIncomingOnConflict = true
+  ): T[] => {
+    const map = new Map<string, T>();
+    for (const item of remoteArr ?? []) {
+      const k = getKey(item);
+      if (k) map.set(k, item);
+    }
+    for (const item of incomingArr ?? []) {
+      const k = getKey(item);
+      if (!k) continue;
+      if (!map.has(k) || preferIncomingOnConflict) {
+        map.set(k, item);
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  const mergedOrganisations = mergeByKey(
+    remote.organisations,
+    incoming.organisations,
+    (o) => String(o.organisation_id || '').trim().toUpperCase(),
+    true
+  );
+
+  // Never drop an org's schemaConfig updates if incoming lacked them
+  const remoteOrgMap = new Map(
+    (remote.organisations ?? []).map((o) => [o.organisation_id.trim().toUpperCase(), o])
+  );
+  const finalOrganisations = mergedOrganisations.map((org) => {
+    const remoteOrg = remoteOrgMap.get(org.organisation_id.trim().toUpperCase());
+    if (!remoteOrg?.schemaConfig?.updatedAt) return org;
+    if (!org.schemaConfig?.updatedAt) return { ...org, schemaConfig: remoteOrg.schemaConfig };
+    const rMs = Date.parse(remoteOrg.schemaConfig.updatedAt);
+    const iMs = Date.parse(org.schemaConfig.updatedAt);
+    if (Number.isFinite(rMs) && Number.isFinite(iMs) && rMs > iMs) {
+      return {
+        ...org,
+        industry: remoteOrg.industry,
+        enabledModules: remoteOrg.enabledModules,
+        schemaConfig: remoteOrg.schemaConfig,
+      };
+    }
+    return org;
+  });
+
+  const mergedUsers = mergeByKey(remote.users, incoming.users, (u) => u.id, true);
+  const mergedCostCenters = mergeByKey(remote.costCenters, incoming.costCenters, (c) => c.id, true);
+  const mergedAuditLogs = mergeByKey(remote.auditLogs, incoming.auditLogs, (a) => a.id, false);
+  const mergedRevoked = Array.from(
+    new Set([...(incoming.revokedSessionIds ?? []), ...(remote.revokedSessionIds ?? [])])
+  ).slice(0, 1000);
+
+  const sessionMap = new Map<string, NonNullable<ErpDatabaseState['activeSessions']>[number]>();
+  for (const s of remote.activeSessions ?? []) sessionMap.set(s.sid, s);
+  for (const s of incoming.activeSessions ?? []) {
+    const prev = sessionMap.get(s.sid);
+    if (!prev) {
+      sessionMap.set(s.sid, s);
+      continue;
+    }
+    const revokedAt = prev.revokedAt || s.revokedAt;
+    const prevActive = Date.parse(prev.lastActiveAt || prev.createdAt || '');
+    const incActive = Date.parse(s.lastActiveAt || s.createdAt || '');
+    const lastActiveAt =
+      Number.isFinite(prevActive) && Number.isFinite(incActive)
+        ? prevActive > incActive
+          ? prev.lastActiveAt
+          : s.lastActiveAt
+        : s.lastActiveAt || prev.lastActiveAt;
+    sessionMap.set(s.sid, { ...prev, ...s, lastActiveAt, ...(revokedAt ? { revokedAt } : {}) });
+  }
+
+  return {
+    ...incoming,
+    organisations: finalOrganisations,
+    users: mergedUsers,
+    costCenters: mergedCostCenters,
+    auditLogs: mergedAuditLogs,
+    revokedSessionIds: mergedRevoked,
+    activeSessions: Array.from(sessionMap.values()).slice(0, 200),
+  };
+}
+
 export async function flushPendingPostgresWrites(): Promise<void> {
   if (pendingPgWrite) {
     await pendingPgWrite.catch(() => false);
@@ -89,6 +221,7 @@ export async function flushPendingPostgresWritesChecked(): Promise<{
   ok: boolean;
   skipped?: boolean;
   error?: string;
+  version?: number;
 }> {
   const cfg = loadAndValidateEnv();
   if (!cfg.databaseUrl) {
@@ -96,7 +229,7 @@ export async function flushPendingPostgresWritesChecked(): Promise<{
     return { ok: true, skipped: true };
   }
   if (!pendingPgWrite) {
-    return { ok: true };
+    return { ok: true, version: lastPgVersion };
   }
   try {
     const saved = await pendingPgWrite;
@@ -104,7 +237,7 @@ export async function flushPendingPostgresWritesChecked(): Promise<{
     if (!saved) {
       return { ok: false, error: 'Database write returned false.' };
     }
-    return { ok: true };
+    return { ok: true, version: lastPgVersion };
   } catch (err) {
     pendingPgWrite = null;
     return { ok: false, error: err instanceof Error ? err.message : 'Database write failed.' };
@@ -116,16 +249,24 @@ export function restoreCachedErpStore(prev: ErpDatabaseState): void {
   cachedDbDir = getDataDir();
 }
 
-export async function refreshStoreFromPostgresIfStale(maxAgeMs = 2000): Promise<void> {
+export async function refreshStoreFromPostgresIfStale(maxAgeMs = 2000, force = false): Promise<void> {
   const cfg = loadAndValidateEnv();
   if (!cfg.databaseUrl) return;
-  if (Date.now() - lastPgHydrateAt < maxAgeMs && cachedDb) return;
+  if (!force && Date.now() - lastPgHydrateAt < maxAgeMs && cachedDb) return;
   await flushPendingPostgresWrites();
-  const remote = await loadRuntimeStateFromPostgres<ErpDatabaseState>('primary');
-  if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
-    cachedDb = { ...createDemoSeedData(), ...remote };
-    cachedDbDir = getDataDir();
-    lastPgHydrateAt = Date.now();
+  const result = await loadRuntimeStateFromPostgresDetailed<ErpDatabaseState>('primary');
+  if (result.status === 'OK' && result.found) {
+    const remote = result.payload;
+    if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
+      cachedDb = { ...createDemoSeedData(), ...remote };
+      cachedDbDir = getDataDir();
+      lastPgVersion = result.version;
+      lastPgLoadError = null;
+      lastPgHydrateAt = Date.now();
+    }
+  } else if (result.status === 'ERROR') {
+    // Keep existing healthy cache untouched — NEVER reset to demo seed data on a transient DB error
+    lastPgLoadError = result.error;
   }
 }
 
@@ -209,15 +350,37 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
 
   let db: ErpDatabaseState | null = null;
   let loadedFromPostgres = false;
+  let postgresTableEmpty = false;
+  let postgresLoadFailed = false;
   if (cfg.databaseUrl) {
-    const remote = await loadRuntimeStateFromPostgres<ErpDatabaseState>('primary');
-    if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
-      db = {
-        ...createDemoSeedData(),
-        ...remote,
-      };
-      loadedFromPostgres = true;
-      lastPgHydrateAt = Date.now();
+    const pgResult = await loadRuntimeStateFromPostgresDetailed<ErpDatabaseState>('primary');
+    if (pgResult.status === 'OK' && pgResult.found) {
+      const remote = pgResult.payload;
+      if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
+        db = {
+          ...createDemoSeedData(),
+          ...remote,
+        };
+        loadedFromPostgres = true;
+        lastPgVersion = pgResult.version;
+        lastPgLoadError = null;
+        lastPgHydrateAt = Date.now();
+      }
+    } else if (pgResult.status === 'OK' && !pgResult.found) {
+      postgresTableEmpty = true;
+      lastPgLoadError = null;
+    } else {
+      postgresLoadFailed = true;
+      lastPgLoadError = pgResult.error;
+      // CRITICAL DATA-LOSS GUARD: NEVER overwrite PostgreSQL with demo seed data after a failed read!
+      if (process.env.VERCEL === '1' || cfg.strictProductionSecrets) {
+        throw new Error(
+          `[FATAL DB LOAD ERROR] Refusing to fall back to demo/ephemeral data while PostgreSQL is unreachable: ${pgResult.error}`
+        );
+      }
+      console.error(
+        `[Dharmendra ERP CRITICAL] PostgreSQL read failed (${pgResult.error}). Refusing to overwrite database with seed data.`
+      );
     }
   }
 
@@ -242,10 +405,16 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
     db = createDemoSeedData();
   }
 
-  if (cfg.databaseUrl && !loadedFromPostgres) {
-    pendingPgWrite = saveRuntimeStateToPostgres('primary', db);
-    await flushPendingPostgresWrites();
-    lastPgHydrateAt = Date.now();
+  // Only seed PostgreSQL when the table is CONFIRMED EMPTY (status: OK, found: false) — NEVER after a read error
+  if (cfg.databaseUrl && !loadedFromPostgres && postgresTableEmpty && !postgresLoadFailed) {
+    const seedRes = await saveRuntimeStateToPostgresChecked('primary', db, {
+      mergeFn: mergeConcurrentErpStates,
+    });
+    if (seedRes.ok) {
+      db = seedRes.mergedPayload;
+      lastPgVersion = seedRes.version;
+      lastPgHydrateAt = Date.now();
+    }
   }
 
   // NEVER seed insecure default passwords ('123') in ANY environment (dev or production).
@@ -604,10 +773,27 @@ export function saveErpStore(db: ErpDatabaseState): void {
 
   const cfg = loadAndValidateEnv();
   if (cfg.databaseUrl) {
+    // NEVER queue a destructive blind overwrite while initial load failed on an unverified DB connection
+    if (lastPgLoadError) {
+      pendingPgWrite = Promise.resolve(false);
+      return;
+    }
+    const snapshot = db;
     const prev = pendingPgWrite ?? Promise.resolve(true);
     pendingPgWrite = prev
       .catch(() => false)
-      .then(() => saveRuntimeStateToPostgres('primary', db));
+      .then(async () => {
+        const res = await saveRuntimeStateToPostgresChecked('primary', snapshot, {
+          mergeFn: mergeConcurrentErpStates,
+        });
+        if (res.ok) {
+          lastPgVersion = res.version;
+          cachedDb = res.mergedPayload;
+          lastPgHydrateAt = Date.now();
+          return true;
+        }
+        return false;
+      });
     lastPgHydrateAt = Date.now();
   }
 }

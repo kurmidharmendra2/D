@@ -4,6 +4,7 @@ import { loadAndValidateEnv } from './envConfig.ts';
 import { createErpRouter } from './erpRoutes.ts';
 import {
   flushPendingPostgresWrites,
+  getPersistenceStatus,
   initializeErpStore,
   parseCookiesHeader,
   refreshStoreFromPostgresIfStale,
@@ -100,6 +101,7 @@ export function createExpressApp(): express.Express {
     if (envCfg.databaseUrl && _req.query.checkDb === '1') {
       await checkPostgresHealth();
     }
+    const persistence = getPersistenceStatus();
     res.json({
       ok: true,
       service: 'dharmendra-erp-api',
@@ -107,6 +109,8 @@ export function createExpressApp(): express.Express {
       env: envCfg.appEnv,
       timestamp: new Date().toISOString(),
       postgres: getPostgresReadinessStatus().driverStatus,
+      persistenceMode: persistence.mode,
+      pgVersion: persistence.pgVersion,
       rateLimiter: getRateLimiterStatus().mode,
       secretsMode: envCfg.secretsMode,
     });

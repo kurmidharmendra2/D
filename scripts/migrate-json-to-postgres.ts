@@ -7,7 +7,11 @@ import {
   closePgPool,
   getPgPool,
   runPostgresMigrations,
+  saveRuntimeStateToPostgresChecked,
+  upsertOrganisationToPostgres,
+  upsertUserToPostgres,
 } from '../server/pgAdapter.ts';
+import { mergeConcurrentErpStates } from '../server/erpStore.ts';
 import type { ErpDatabaseState } from '../src/types/erp.ts';
 
 dotenv.config();
@@ -52,11 +56,61 @@ async function main() {
     return;
   }
 
+  // Create safe timestamped backup copy of source JSON (original file is never modified or deleted)
+  const backupPath = path.resolve(
+    path.dirname(STORE_PATH),
+    `erp-store.pre-migration.${Date.now()}.json`
+  );
+  fs.copyFileSync(STORE_PATH, backupPath);
+  console.log(`[Migrate] Backup copy created at ${backupPath}`);
+
   const health = await checkPostgresHealth();
   if (!health.ok) {
     throw new Error(`PostgreSQL health check failed: ${health.error}`);
   }
   console.log(`[Migrate] PostgreSQL connected (${health.latencyMs}ms).`);
+
+  // 1. Safely merge JSON store into authoritative public.erp_runtime_state without overwriting newer DB records
+  const runtimeRes = await saveRuntimeStateToPostgresChecked('primary', db, {
+    mergeFn: mergeConcurrentErpStates,
+  });
+  if (!runtimeRes.ok) {
+    throw new Error(`Failed to merge into public.erp_runtime_state: ${runtimeRes.error}`);
+  }
+  console.log(
+    `[Migrate] Authoritative runtime state merged at version=${runtimeRes.version} (orgs=${runtimeRes.mergedPayload.organisations.length}, users=${runtimeRes.mergedPayload.users.length}).`
+  );
+
+  // 2. Upsert every organisation into relational registry (+ public.organisations if present)
+  let orgsSynced = 0;
+  for (const org of runtimeRes.mergedPayload.organisations ?? []) {
+    const res = await upsertOrganisationToPostgres({
+      organisation_id: org.organisation_id,
+      name: org.name,
+      industry: org.industry,
+      gstin: org.gstin,
+      city: org.city,
+      enabledModules: org.enabledModules,
+      schemaConfig: org.schemaConfig,
+      createdByUserId: org.createdByUserId,
+      createdAt: org.createdAt,
+    });
+    if (!res.ok) {
+      throw new Error(`Failed syncing organisation ${org.organisation_id}: ${res.error}`);
+    }
+    orgsSynced += 1;
+  }
+
+  // 3. Upsert every user (including Super-Super Admin) into public.erp_users_registry
+  let usersSynced = 0;
+  for (const user of runtimeRes.mergedPayload.users ?? []) {
+    const res = await upsertUserToPostgres(user);
+    if (!res.ok) {
+      throw new Error(`Failed syncing user ${user.id}: ${res.error}`);
+    }
+    usersSynced += 1;
+  }
+  console.log(`[Migrate] Synced ${usersSynced} user account(s) into public.erp_users_registry.`);
 
   const pool = getPgPool();
   if (!pool) {
@@ -68,7 +122,6 @@ async function main() {
     await client.query('BEGIN');
 
     // Create idempotent tenant snapshot ledger table for zero-data-loss parity import
-    // while domain tables are populated via the 001..010 migrations.
     await client.query(`
       CREATE TABLE IF NOT EXISTS public.erp_migration_snapshots (
         id TEXT PRIMARY KEY,
@@ -92,30 +145,34 @@ async function main() {
     };
 
     let inserted = 0;
-    for (const org of db.organisations ?? []) {
+    for (const org of runtimeRes.mergedPayload.organisations ?? []) {
       await upsertSnapshot(org.organisation_id, 'organisation', org.organisation_id, org);
       inserted += 1;
     }
-    for (const user of db.users ?? []) {
-      // Never print credentials; copy record securely with existing bcrypt hash intact
+    for (const user of runtimeRes.mergedPayload.users ?? []) {
       await upsertSnapshot(user.organisation_id, 'user', user.id, user);
       inserted += 1;
     }
-    for (const v of db.vendors ?? []) {
+    for (const v of runtimeRes.mergedPayload.vendors ?? []) {
       await upsertSnapshot(v.organisation_id, 'vendor', v.id, v);
       inserted += 1;
     }
-    for (const c of db.customers ?? []) {
+    for (const c of runtimeRes.mergedPayload.customers ?? []) {
       await upsertSnapshot(c.organisation_id, 'customer', c.id, c);
       inserted += 1;
     }
-    for (const aud of db.auditLogs ?? []) {
+    for (const aud of runtimeRes.mergedPayload.auditLogs ?? []) {
       await upsertSnapshot(aud.organisation_id, 'audit_log', aud.id, aud);
       inserted += 1;
     }
 
+    const regCountRes = await client.query<{ count: string }>(
+      'SELECT COUNT(*)::text AS count FROM public.erp_organisations_registry'
+    );
     await client.query('COMMIT');
-    console.log(`[Migrate] Committed ${inserted} records transactionally into PostgreSQL.`);
+    console.log(
+      `[Migrate] VERIFIED: committed ${inserted} snapshot records, ${orgsSynced} orgs synced (registry count=${regCountRes.rows[0]?.count}). Original JSON preserved intact.`
+    );
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;

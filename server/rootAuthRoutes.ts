@@ -9,6 +9,7 @@ import {
   buildSessionCookieHeader,
   formatRemainingLockout,
   flushPendingPostgresWrites,
+  flushPendingPostgresWritesChecked,
   getErpStoreSync,
   isSuperSuperAdmin,
   isUserLockedOut,
@@ -20,6 +21,7 @@ import {
   withLoginLock,
   type SessionClaims,
 } from './erpStore.ts';
+import { upsertUserToPostgres } from './pgAdapter.ts';
 import { resolveTrustedClientIp } from './rateLimiter.ts';
 import { dispatchRecoveryOtp, getDeliveryRelayStatus } from './notificationRelay.ts';
 import {
@@ -229,7 +231,7 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
       res.status(429).json({ ok: false, error: 'Too many bootstrap attempts. Wait 15 minutes.' });
       return;
     }
-    await withLoginLock('ROOT_BOOTSTRAP', () => {
+    await withLoginLock('ROOT_BOOTSTRAP', async () => {
       let db = getErpStoreSync();
       const sec = ensureRootSecurityState(db);
       const existingRoot = findSingleRootAccount(db);
@@ -331,6 +333,26 @@ export function mountRootAuthRoutes(router: Router, deps: RootAuthRouteDeps): vo
         deviceInfo: getDeviceInfo(req),
       });
       saveErpStore(db);
+      const flushRes = await flushPendingPostgresWritesChecked();
+      if (!flushRes.ok) {
+        res.status(503).json({
+          ok: false,
+          code: 'DB_PERSIST_FAILED',
+          error: 'Unable to persist root account to PostgreSQL.',
+        });
+        return;
+      }
+      if (loadAndValidateEnv().databaseUrl) {
+        const regRes = await upsertUserToPostgres(rootUser);
+        if (!regRes.ok) {
+          res.status(503).json({
+            ok: false,
+            code: 'DB_REGISTRY_SYNC_FAILED',
+            error: 'Unable to sync root account to PostgreSQL user registry.',
+          });
+          return;
+        }
+      }
 
       res.status(201).json({
         ok: true,

@@ -17,6 +17,8 @@ export const REQUIRED_PG_MIGRATIONS = [
   '008_sap_sd_o2c_enterprise.sql',
   '009_enterprise_foundations.sql',
   '010_root_admin_security_mfa.sql',
+  '011_vercel_runtime_state.sql',
+  '012_permanent_org_persistence.sql',
 ];
 
 export interface PgReadinessStatus {
@@ -281,62 +283,477 @@ export async function executeWithTenantPool<T>(
 let runtimeTableReady = false;
 async function ensureRuntimeStateTable(pool: pg.Pool): Promise<void> {
   if (runtimeTableReady) return;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS public.erp_runtime_state (
-      state_key TEXT PRIMARY KEY,
-      payload JSONB NOT NULL,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.erp_runtime_state (
+        state_key TEXT PRIMARY KEY,
+        payload JSONB NOT NULL,
+        version BIGINT NOT NULL DEFAULT 1,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await pool.query(
+      'ALTER TABLE public.erp_runtime_state ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1'
     );
-    ALTER TABLE public.erp_runtime_state ENABLE ROW LEVEL SECURITY;
-  `);
-  runtimeTableReady = true;
+    await pool.query('ALTER TABLE public.erp_runtime_state ENABLE ROW LEVEL SECURITY');
+    runtimeTableReady = true;
+  } catch (err) {
+    runtimeTableReady = false;
+    throw err;
+  }
 }
 
+let orgRegistryTableReady = false;
+async function ensureOrgRegistryTable(pool: pg.Pool): Promise<void> {
+  if (orgRegistryTableReady) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.erp_organisations_registry (
+        organisation_code TEXT PRIMARY KEY,
+        legal_name TEXT NOT NULL,
+        industry TEXT NOT NULL,
+        gstin TEXT,
+        city TEXT NOT NULL DEFAULT 'Enterprise HQ',
+        enabled_modules JSONB NOT NULL DEFAULT '[]'::jsonb,
+        schema_config JSONB,
+        created_by_user_id TEXT,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await pool.query('ALTER TABLE public.erp_organisations_registry ENABLE ROW LEVEL SECURITY');
+    orgRegistryTableReady = true;
+  } catch (err) {
+    orgRegistryTableReady = false;
+    throw err;
+  }
+}
+
+export type RuntimeStateLoadResult<T> =
+  | { status: 'OK'; found: true; payload: T; version: number; updatedAt: string | null }
+  | { status: 'OK'; found: false }
+  | { status: 'ERROR'; error: string };
+
 /**
- * Loads persisted ERP state snapshot from Supabase PostgreSQL when DATABASE_URL is configured.
- * RLS is enabled with zero anon/authenticated policies so only the server DB role can access it.
+ * Loads persisted ERP state snapshot from Supabase PostgreSQL and strictly
+ * distinguishes an empty table (found: false) from a connection/query error (status: 'ERROR')
+ * so callers NEVER accidentally overwrite production data with demo seed data.
  */
-export async function loadRuntimeStateFromPostgres<T>(stateKey = 'primary'): Promise<T | null> {
+export async function loadRuntimeStateFromPostgresDetailed<T>(
+  stateKey = 'primary'
+): Promise<RuntimeStateLoadResult<T>> {
   const pool = getPgPool();
-  if (!pool) return null;
+  if (!pool) return { status: 'ERROR', error: 'DATABASE_URL is not configured.' };
   try {
     await ensureRuntimeStateTable(pool);
-    const res = await pool.query<{ payload: T }>(
-      'SELECT payload FROM public.erp_runtime_state WHERE state_key = $1',
+    const res = await pool.query<{ payload: T; version: string | number | null; updated_at: Date | string | null }>(
+      'SELECT payload, version, updated_at FROM public.erp_runtime_state WHERE state_key = $1',
       [stateKey]
     );
     lastConnectionStatus = 'CONNECTED';
     lastConnectionError = undefined;
-    return res.rows[0]?.payload ?? null;
+    const row = res.rows[0];
+    if (!row) {
+      return { status: 'OK', found: false };
+    }
+    const versionNum = Number(row.version ?? 1);
+    return {
+      status: 'OK',
+      found: true,
+      payload: row.payload,
+      version: Number.isFinite(versionNum) && versionNum >= 1 ? versionNum : 1,
+      updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+    };
   } catch (err) {
+    runtimeTableReady = false;
     lastConnectionStatus = 'ERROR';
     lastConnectionError = sanitizePgError(err);
     console.warn(`[Dharmendra ERP PG Load Warning] ${lastConnectionError}`);
-    return null;
+    return { status: 'ERROR', error: lastConnectionError };
   }
 }
 
 /**
- * Persists ERP state snapshot durably into Supabase PostgreSQL (used on Vercel & external prod).
+ * Backward-compatible loader returning payload or null.
  */
-export async function saveRuntimeStateToPostgres(stateKey: string, payload: unknown): Promise<boolean> {
+export async function loadRuntimeStateFromPostgres<T>(stateKey = 'primary'): Promise<T | null> {
+  const result = await loadRuntimeStateFromPostgresDetailed<T>(stateKey);
+  return result.status === 'OK' && result.found ? result.payload : null;
+}
+
+/**
+ * Transactionally saves ERP state into Supabase PostgreSQL using SELECT ... FOR UPDATE
+ * row locking and an optional mergeFn so concurrent serverless invocations NEVER
+ * silently overwrite newly registered organisations, users, or audit logs.
+ */
+export async function saveRuntimeStateToPostgresChecked<T>(
+  stateKey: string,
+  payload: T,
+  options: { mergeFn?: (remote: T, incoming: T) => T } = {}
+): Promise<{ ok: true; version: number; mergedPayload: T } | { ok: false; error: string }> {
   const pool = getPgPool();
-  if (!pool) return false;
+  if (!pool) return { ok: false, error: 'DATABASE_URL is not configured.' };
+  let client: pg.PoolClient | null = null;
   try {
     await ensureRuntimeStateTable(pool);
-    await pool.query(
-      `INSERT INTO public.erp_runtime_state (state_key, payload, updated_at)
-       VALUES ($1, $2::jsonb, NOW())
-       ON CONFLICT (state_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-      [stateKey, JSON.stringify(payload)]
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const existingRes = await client.query<{ payload: T; version: string | number | null }>(
+      'SELECT payload, version FROM public.erp_runtime_state WHERE state_key = $1 FOR UPDATE',
+      [stateKey]
     );
+    const existingRow = existingRes.rows[0];
+    const nextVersion = existingRow ? Math.max(1, Number(existingRow.version ?? 1)) + 1 : 1;
+    const finalPayload =
+      existingRow && options.mergeFn ? options.mergeFn(existingRow.payload, payload) : payload;
+
+    await client.query(
+      `INSERT INTO public.erp_runtime_state (state_key, payload, version, updated_at)
+       VALUES ($1, $2::jsonb, $3, NOW())
+       ON CONFLICT (state_key) DO UPDATE
+         SET payload = EXCLUDED.payload,
+             version = EXCLUDED.version,
+             updated_at = NOW()`,
+      [stateKey, JSON.stringify(finalPayload), nextVersion]
+    );
+    await client.query('COMMIT');
     lastConnectionStatus = 'CONNECTED';
     lastConnectionError = undefined;
-    return true;
+    return { ok: true, version: nextVersion, mergedPayload: finalPayload };
   } catch (err) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+    runtimeTableReady = false;
     lastConnectionStatus = 'ERROR';
     lastConnectionError = sanitizePgError(err);
     console.warn(`[Dharmendra ERP PG Save Warning] ${lastConnectionError}`);
-    return false;
+    return { ok: false, error: lastConnectionError };
+  } finally {
+    client?.release();
   }
 }
+
+/**
+ * Backward-compatible boolean save helper.
+ */
+export async function saveRuntimeStateToPostgres(stateKey: string, payload: unknown): Promise<boolean> {
+  const result = await saveRuntimeStateToPostgresChecked(stateKey, payload);
+  return result.ok;
+}
+
+export interface PgOrganisationRecord {
+  organisation_id: string;
+  name: string;
+  industry: string;
+  gstin?: string;
+  city?: string;
+  enabledModules?: string[];
+  schemaConfig?: unknown;
+  createdByUserId?: string;
+  createdAt?: string;
+}
+
+/**
+ * Persists an organisation record durably into public.erp_organisations_registry
+ * AND mirrors into public.organisations (if migration 001 is present).
+ * Runs inside a transaction with app.is_super_developer='true' for FORCE RLS compatibility.
+ */
+export async function upsertOrganisationToPostgres(
+  org: PgOrganisationRecord
+): Promise<{ ok: true; syncedCoreTable: boolean } | { ok: false; error: string }> {
+  const pool = getPgPool();
+  if (!pool) return { ok: false, error: 'DATABASE_URL is not configured.' };
+  let client: pg.PoolClient | null = null;
+  const code = org.organisation_id.trim().toUpperCase();
+  try {
+    await ensureOrgRegistryTable(pool);
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.is_super_developer', 'true', true)");
+
+    await client.query(
+      `INSERT INTO public.erp_organisations_registry
+         (organisation_code, legal_name, industry, gstin, city, enabled_modules, schema_config, created_by_user_id, is_active, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, TRUE, COALESCE($9::timestamptz, NOW()), NOW())
+       ON CONFLICT (organisation_code) DO UPDATE SET
+         legal_name = EXCLUDED.legal_name,
+         industry = EXCLUDED.industry,
+         gstin = EXCLUDED.gstin,
+         city = EXCLUDED.city,
+         enabled_modules = EXCLUDED.enabled_modules,
+         schema_config = COALESCE(EXCLUDED.schema_config, public.erp_organisations_registry.schema_config),
+         is_active = TRUE,
+         updated_at = NOW()`,
+      [
+        code,
+        org.name,
+        org.industry,
+        org.gstin || null,
+        org.city || 'Enterprise HQ',
+        JSON.stringify(org.enabledModules ?? []),
+        org.schemaConfig ? JSON.stringify(org.schemaConfig) : null,
+        org.createdByUserId || null,
+        org.createdAt || null,
+      ]
+    );
+
+    let syncedCoreTable = false;
+    const coreCheck = await client.query<{ exists: string | null }>(
+      "SELECT to_regclass('public.organisations')::text AS exists"
+    );
+    if (coreCheck.rows[0]?.exists) {
+      await client.query(
+        `INSERT INTO public.organisations (organisation_code, legal_name, industry, gstin, is_active)
+         VALUES ($1, $2, $3, $4, TRUE)
+         ON CONFLICT (organisation_code) DO UPDATE SET
+           legal_name = EXCLUDED.legal_name,
+           industry = EXCLUDED.industry,
+           gstin = EXCLUDED.gstin,
+           is_active = TRUE,
+           updated_at = NOW()`,
+        [code, org.name, org.industry, org.gstin || null]
+      );
+      syncedCoreTable = true;
+    }
+
+    await client.query('COMMIT');
+    lastConnectionStatus = 'CONNECTED';
+    lastConnectionError = undefined;
+    return { ok: true, syncedCoreTable };
+  } catch (err) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+    orgRegistryTableReady = false;
+    lastConnectionStatus = 'ERROR';
+    lastConnectionError = sanitizePgError(err);
+    console.warn(`[Dharmendra ERP PG Org Sync Warning] ${lastConnectionError}`);
+    return { ok: false, error: lastConnectionError };
+  } finally {
+    client?.release();
+  }
+}
+
+/**
+ * Performs an independent read-after-write SELECT against PostgreSQL to prove
+ * a newly registered organisation actually exists in durable storage before returning 200 OK.
+ */
+export async function verifyOrganisationInPostgres(orgCode: string): Promise<{
+  verified: boolean;
+  inRuntimeState: boolean;
+  inRegistryTable: boolean;
+  error?: string;
+}> {
+  const pool = getPgPool();
+  if (!pool) {
+    return { verified: false, inRuntimeState: false, inRegistryTable: false, error: 'DATABASE_URL is not configured.' };
+  }
+  const code = orgCode.trim().toUpperCase();
+  try {
+    await ensureRuntimeStateTable(pool);
+    await ensureOrgRegistryTable(pool);
+
+    const rtRes = await pool.query<{ found: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM public.erp_runtime_state rs,
+              jsonb_array_elements(COALESCE(rs.payload->'organisations', '[]'::jsonb)) AS org_elem
+         WHERE rs.state_key = 'primary'
+           AND UPPER(COALESCE(org_elem->>'organisation_id', '')) = $1
+       ) AS found`,
+      [code]
+    );
+    const inRuntimeState = Boolean(rtRes.rows[0]?.found);
+
+    const regRes = await pool.query<{ found: boolean }>(
+      'SELECT EXISTS (SELECT 1 FROM public.erp_organisations_registry WHERE organisation_code = $1 AND is_active = TRUE) AS found',
+      [code]
+    );
+    const inRegistryTable = Boolean(regRes.rows[0]?.found);
+
+    return {
+      verified: inRuntimeState && inRegistryTable,
+      inRuntimeState,
+      inRegistryTable,
+    };
+  } catch (err) {
+    const error = sanitizePgError(err);
+    return { verified: false, inRuntimeState: false, inRegistryTable: false, error };
+  }
+}
+
+let userRegistryTableReady = false;
+async function ensureUserRegistryTable(pool: pg.Pool): Promise<void> {
+  if (userRegistryTableReady) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.erp_users_registry (
+        user_id TEXT PRIMARY KEY,
+        organisation_code TEXT NOT NULL,
+        email TEXT,
+        mobile TEXT,
+        full_name TEXT NOT NULL,
+        role_template TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ACTIVE',
+        is_super_admin BOOLEAN NOT NULL DEFAULT FALSE,
+        is_super_developer BOOLEAN NOT NULL DEFAULT FALSE,
+        user_payload JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await pool.query(
+      'CREATE INDEX IF NOT EXISTS idx_erp_users_registry_org ON public.erp_users_registry (organisation_code)'
+    );
+    await pool.query('ALTER TABLE public.erp_users_registry ENABLE ROW LEVEL SECURITY');
+    userRegistryTableReady = true;
+  } catch (err) {
+    userRegistryTableReady = false;
+    throw err;
+  }
+}
+
+export interface PgUserRecord {
+  id: string;
+  organisation_id: string;
+  email?: string;
+  mobile?: string;
+  name: string;
+  roleTemplate: string;
+  status: string;
+  isSuperAdmin?: boolean;
+  isSuperDeveloper?: boolean;
+  createdAt?: string;
+}
+
+/**
+ * Persists an ERP user into public.erp_users_registry inside a FORCE-RLS-safe transaction.
+ */
+export async function upsertUserToPostgres(
+  user: PgUserRecord
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const pool = getPgPool();
+  if (!pool) return { ok: false, error: 'DATABASE_URL is not configured.' };
+  let client: pg.PoolClient | null = null;
+  try {
+    await ensureUserRegistryTable(pool);
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.is_super_developer', 'true', true)");
+    await client.query(
+      `INSERT INTO public.erp_users_registry
+         (user_id, organisation_code, email, mobile, full_name, role_template, status, is_super_admin, is_super_developer, user_payload, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, COALESCE($11::timestamptz, NOW()), NOW())
+       ON CONFLICT (user_id) DO UPDATE SET
+         organisation_code = EXCLUDED.organisation_code,
+         email = EXCLUDED.email,
+         mobile = EXCLUDED.mobile,
+         full_name = EXCLUDED.full_name,
+         role_template = EXCLUDED.role_template,
+         status = EXCLUDED.status,
+         is_super_admin = EXCLUDED.is_super_admin,
+         is_super_developer = EXCLUDED.is_super_developer,
+         user_payload = EXCLUDED.user_payload,
+         updated_at = NOW()`,
+      [
+        user.id,
+        user.organisation_id.trim().toUpperCase(),
+        user.email ? user.email.toLowerCase() : null,
+        user.mobile || null,
+        user.name,
+        user.roleTemplate,
+        user.status,
+        Boolean(user.isSuperAdmin),
+        Boolean(user.isSuperDeveloper),
+        JSON.stringify(user),
+        user.createdAt || null,
+      ]
+    );
+    await client.query('COMMIT');
+    lastConnectionStatus = 'CONNECTED';
+    lastConnectionError = undefined;
+    return { ok: true };
+  } catch (err) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+    userRegistryTableReady = false;
+    const error = sanitizePgError(err);
+    lastConnectionStatus = 'ERROR';
+    lastConnectionError = error;
+    console.warn(`[Dharmendra ERP PG User Sync Warning] ${error}`);
+    return { ok: false, error };
+  } finally {
+    client?.release();
+  }
+}
+
+export async function loadUserFromRegistryPostgres<T>(
+  userId: string
+): Promise<{ status: 'OK'; found: true; user: T } | { status: 'OK'; found: false } | { status: 'ERROR'; error: string }> {
+  const pool = getPgPool();
+  if (!pool) return { status: 'ERROR', error: 'DATABASE_URL is not configured.' };
+  try {
+    await ensureUserRegistryTable(pool);
+    const res = await pool.query<{ user_payload: T }>(
+      'SELECT user_payload FROM public.erp_users_registry WHERE user_id = $1 LIMIT 1',
+      [userId]
+    );
+    lastConnectionStatus = 'CONNECTED';
+    lastConnectionError = undefined;
+    if (!res.rows[0]?.user_payload) {
+      return { status: 'OK', found: false };
+    }
+    return { status: 'OK', found: true, user: res.rows[0].user_payload };
+  } catch (err) {
+    userRegistryTableReady = false;
+    const error = sanitizePgError(err);
+    lastConnectionStatus = 'ERROR';
+    lastConnectionError = error;
+    return { status: 'ERROR', error };
+  }
+}
+
+export async function verifyUserInPostgres(
+  userId: string,
+  orgCode: string
+): Promise<{ verified: boolean; inRuntimeState: boolean; inRegistryTable: boolean; error?: string }> {
+  const pool = getPgPool();
+  if (!pool) {
+    return { verified: false, inRuntimeState: false, inRegistryTable: false, error: 'DATABASE_URL is not configured.' };
+  }
+  const cleanOrg = orgCode.trim().toUpperCase();
+  try {
+    await ensureRuntimeStateTable(pool);
+    await ensureUserRegistryTable(pool);
+    const rtRes = await pool.query<{ found: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM public.erp_runtime_state rs,
+              jsonb_array_elements(COALESCE(rs.payload->'users', '[]'::jsonb)) AS u_elem
+         WHERE rs.state_key = 'primary'
+           AND COALESCE(u_elem->>'id', '') = $1
+           AND UPPER(COALESCE(u_elem->>'organisation_id', '')) = $2
+       ) AS found`,
+      [userId, cleanOrg]
+    );
+    const regRes = await pool.query<{ found: boolean }>(
+      'SELECT EXISTS (SELECT 1 FROM public.erp_users_registry WHERE user_id = $1 AND organisation_code = $2) AS found',
+      [userId, cleanOrg]
+    );
+    const inRuntimeState = Boolean(rtRes.rows[0]?.found);
+    const inRegistryTable = Boolean(regRes.rows[0]?.found);
+    return { verified: inRuntimeState && inRegistryTable, inRuntimeState, inRegistryTable };
+  } catch (err) {
+    return {
+      verified: false,
+      inRuntimeState: false,
+      inRegistryTable: false,
+      error: sanitizePgError(err),
+    };
+  }
+}
+
+

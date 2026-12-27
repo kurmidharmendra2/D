@@ -43,7 +43,17 @@ import {
   restoreTenantFromBackup,
   verifyTenantBackup,
 } from './backupService.ts';
-import { getPostgresReadinessStatus } from './pgAdapter.ts';
+import {
+  getPostgresReadinessStatus,
+  upsertOrganisationToPostgres,
+  upsertUserToPostgres,
+  verifyOrganisationInPostgres,
+  verifyUserInPostgres,
+} from './pgAdapter.ts';
+import {
+  resolveAuthenticatedAccount,
+  type ResolvedAccountContext,
+} from './accountResolver.ts';
 import { getRateLimiterStatus, resolveTrustedClientIp } from './rateLimiter.ts';
 import {
   ONE_CLICK_INDUSTRY_PRESETS,
@@ -95,15 +105,18 @@ import {
   flushPendingPostgresWritesChecked,
   formatRemainingLockout,
   getErpStoreSync,
+  getPersistenceStatus,
   getSandboxStoreSync,
   getStoreBackupMeta,
   hashSecret,
+  isEphemeralVercelWithoutDb,
   isPasswordExpired,
   isSuperSuperAdmin,
   isUserLockedOut,
   issueActivationToken,
   makeId,
   parseCookiesHeader,
+  refreshStoreFromPostgresIfStale,
   resetSandboxStore,
   restoreCachedErpStore,
   sanitizeGranularOverrides,
@@ -146,6 +159,7 @@ import { generateAnnexureDocxTemplate, generateSopDocxTemplate } from './docxTem
 interface AuthedRequest extends Request {
   authClaims?: SessionClaims;
   authUser?: ErpUser;
+  authAccount?: ResolvedAccountContext;
 }
 
 const VALID_MODULE_KEYS = new Set<ModuleKey>(ALL_MODULES.map((m) => m.key));
@@ -243,7 +257,7 @@ function logAuthDiag(event: AuthDiagEvent): void {
   }
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const reqId = resolveCorrelationId(req);
   const pathLabel = req.originalUrl?.split('?')[0] || req.path || '';
   const header = req.headers.authorization ?? '';
@@ -335,32 +349,38 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   }
   const claims = verification.claims;
 
-  if (claims.isGuest) {
-    req.authClaims = claims;
-    req.authUser = buildGuestSandboxUser(claims.guestRole ?? 'OFFICER', claims.orgId || 'ORG-DEMO');
-    next();
-    return;
-  }
-
-  const db = getErpStoreSync();
-  const user = db.users.find((u) => u.id === claims.uid);
-  if (!user) {
+  const resolution = await resolveAuthenticatedAccount(claims, {
+    path: pathLabel,
+    ip: resolveTrustedClientIp(req),
+  });
+  if (!resolution.ok) {
     logAuthDiag({
       reqId,
       method: req.method,
       path: pathLabel,
       authSource,
-      outcome: 'DENY',
-      failureCategory: 'USER_NOT_FOUND',
+      outcome: resolution.httpStatus === 503 ? 'ERROR' : 'DENY',
+      failureCategory: resolution.reason,
       userId: claims.uid,
       secretsMode: envCfg.secretsMode,
       keyVersion: envCfg.sessionKeyVersion,
       tokenKv: claims.kv,
-      httpStatus: 401,
+      httpStatus: resolution.httpStatus,
     });
-    res.status(401).json({ ok: false, code: 'ACCOUNT_NOT_FOUND', error: 'Account no longer exists.' });
+    res.status(resolution.httpStatus).json({ ok: false, code: resolution.code, error: resolution.error });
     return;
   }
+
+  const user = resolution.context.user;
+  req.authAccount = resolution.context;
+  if (claims.isGuest) {
+    req.authClaims = claims;
+    req.authUser = user;
+    next();
+    return;
+  }
+
+  const db = getErpStoreSync();
   // Enforce strict inactivity timeout (default 30 min) on SUPER_SUPER_DEVELOPER sessions
   if (user.isSuperDeveloper && claims.sid) {
     const idleMinutes = Math.max(5, Math.min(240, Number(process.env.ROOT_SESSION_INACTIVITY_MINUTES) || 30));
@@ -497,11 +517,13 @@ function buildPrivilegeMatrixFromRequestedModules(modules?: ModuleKey[]): UserPr
 export function createErpRouter(): express.Router {
   const router = express.Router();
 
-  // Public organisation directory metadata (zero secrets, no email/SMS/OTP state)
-  router.get('/auth/organisations', (_req, res) => {
+  // Public organisation directory metadata (always refreshes from PostgreSQL when configured; zero secrets)
+  router.get('/auth/organisations', async (_req, res) => {
+    await refreshStoreFromPostgresIfStale(0, true);
     const db = getErpStoreSync();
     res.json({
       ok: true,
+      storageMode: getPersistenceStatus().mode,
       knownOrganisations: db.organisations.map((o) => ({
         organisation_id: o.organisation_id,
         name: o.name,
@@ -513,10 +535,12 @@ export function createErpRouter(): express.Router {
   });
 
   // Alias kept for older client startup calls (returns org list only, no gateway/OTP secrets)
-  router.get('/auth/gateway-status', (_req, res) => {
+  router.get('/auth/gateway-status', async (_req, res) => {
+    await refreshStoreFromPostgresIfStale(0, true);
     const db = getErpStoreSync();
     res.json({
       ok: true,
+      storageMode: getPersistenceStatus().mode,
       knownOrganisations: db.organisations.map((o) => ({
         organisation_id: o.organisation_id,
         name: o.name,
@@ -1340,6 +1364,32 @@ export function createErpRouter(): express.Router {
       return;
     }
 
+    // Fail-closed: NEVER return false 200 OK on Vercel ephemeral /tmp without DATABASE_URL
+    if (isEphemeralVercelWithoutDb()) {
+      logAuthDiag({
+        reqId,
+        method: req.method,
+        path: '/api/erp/organisations',
+        authSource,
+        outcome: 'ERROR',
+        failureCategory: 'DATABASE_NOT_CONFIGURED_ON_VERCEL',
+        userId: actor.id,
+        roleTemplate: actor.roleTemplate,
+        dbOutcome: 'MISSING_DATABASE_URL',
+        httpStatus: 503,
+      });
+      res.status(503).json({
+        ok: false,
+        code: 'DATABASE_NOT_CONFIGURED',
+        error:
+          'Permanent database storage (DATABASE_URL) is not configured in Vercel Environment Variables. Refusing to save organisation to temporary memory.',
+      });
+      return;
+    }
+
+    // Always pull latest authoritative state from PostgreSQL before duplicate checks & writes
+    await refreshStoreFromPostgresIfStale(0, true);
+
     const cleanOrgId = String(req.body?.organisation_id || '')
       .trim()
       .toUpperCase()
@@ -1487,11 +1537,60 @@ export function createErpRouter(): express.Router {
       res.status(503).json({
         ok: false,
         code: 'DB_PERSIST_FAILED',
-        error: 'Unable to save the new Organisation to the database. No changes were committed.',
+        error: 'Unable to save the new Organisation to PostgreSQL. No changes were committed.',
       });
       return;
     }
 
+    let persistenceVerified = Boolean(persistResult.skipped);
+    if (envCfg.databaseUrl) {
+      const regRes = await upsertOrganisationToPostgres({
+        organisation_id: newOrg.organisation_id,
+        name: newOrg.name,
+        industry: newOrg.industry,
+        gstin: newOrg.gstin,
+        city: newOrg.city,
+        enabledModules: newOrg.enabledModules,
+        createdByUserId: newOrg.createdByUserId,
+        createdAt: newOrg.createdAt,
+      });
+      const adminRegRes = regRes.ok ? await upsertUserToPostgres(newAdmin) : null;
+      const verifyRes = regRes.ok && adminRegRes?.ok ? await verifyOrganisationInPostgres(cleanOrgId) : null;
+      if (!regRes.ok || !adminRegRes?.ok || !verifyRes?.verified) {
+        restoreCachedErpStore(prevDb);
+        logAuthDiag({
+          reqId,
+          method: req.method,
+          path: '/api/erp/organisations',
+          authSource,
+          outcome: 'ERROR',
+          failureCategory: regRes.ok
+            ? adminRegRes?.ok
+              ? 'DB_VERIFY_FAILED'
+              : 'DB_ADMIN_SYNC_FAILED'
+            : 'DB_REGISTRY_SYNC_FAILED',
+          userId: actor.id,
+          roleTemplate: actor.roleTemplate,
+          orgId: cleanOrgId,
+          moduleCount: enabledModules?.length ?? 0,
+          secretsMode: envCfg.secretsMode,
+          keyVersion: envCfg.sessionKeyVersion,
+          tokenKv: req.authClaims?.kv,
+          dbOutcome: regRes.ok ? 'READ_AFTER_WRITE_OR_ADMIN_SYNC_FAILED' : 'PG_REGISTRY_SYNC_FAILED',
+          httpStatus: 503,
+        });
+        res.status(503).json({
+          ok: false,
+          code: 'DB_VERIFY_FAILED',
+          error:
+            'Organisation write could not be verified in Supabase PostgreSQL. Please check database connectivity and retry.',
+        });
+        return;
+      }
+      persistenceVerified = true;
+    }
+
+    const latestDb = getErpStoreSync();
     logAuthDiag({
       reqId,
       method: req.method,
@@ -1505,21 +1604,23 @@ export function createErpRouter(): express.Router {
       secretsMode: envCfg.secretsMode,
       keyVersion: envCfg.sessionKeyVersion,
       tokenKv: req.authClaims?.kv,
-      dbOutcome: persistResult.skipped ? 'LOCAL_STORE_SAVED' : 'PG_COMMITTED',
+      dbOutcome: persistResult.skipped ? 'LOCAL_STORE_SAVED' : 'PG_COMMITTED_AND_VERIFIED',
       httpStatus: 200,
     });
 
     res.json({
       ok: true,
+      persistenceVerified,
+      storageMode: getPersistenceStatus().mode,
       organisation: newOrg,
-      knownOrganisations: nextDb.organisations.map((o) => ({
+      knownOrganisations: latestDb.organisations.map((o) => ({
         organisation_id: o.organisation_id,
         name: o.name,
         industry: o.industry,
         city: o.city,
         enabledModules: o.enabledModules,
       })),
-      data: filterWorkspacePayloadByRbac(nextDb, actor, resolveEffectiveOrg(actor, cleanOrgId)),
+      data: filterWorkspacePayloadByRbac(latestDb, actor, resolveEffectiveOrg(actor, cleanOrgId)),
       message: `Organisation ${cleanOrgId} (${industry}) registered with primary Admin ${adminName}.`,
     });
   });
@@ -1834,14 +1935,34 @@ export function createErpRouter(): express.Router {
   });
 
   // Direct Registration by Organisation Admin (Immediately ACTIVE)
-  router.post('/erp/users/direct-create', requireAuth, (req: AuthedRequest, res) => {
+  router.post('/erp/users/direct-create', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
+    const reqId = resolveCorrelationId(req);
+    const envCfg = loadAndValidateEnv();
     if (!checkUserPrivilege(actor, 'admin', 'add') && !actor.isSuperAdmin && !actor.isSuperDeveloper) {
       res.status(403).json({ ok: false, error: 'Only Organisation Admin or Super-Super Developer can directly create users.' });
       return;
     }
+    if (isEphemeralVercelWithoutDb()) {
+      res.status(503).json({
+        ok: false,
+        code: 'DATABASE_NOT_CONFIGURED',
+        error:
+          'Permanent database storage (DATABASE_URL) is not configured in Vercel Environment Variables. Refusing to create user in temporary memory.',
+      });
+      return;
+    }
+    await refreshStoreFromPostgresIfStale(0, true);
     const db = getErpStoreSync();
     const effectiveOrgId = resolveEffectiveOrg(actor, String(req.body?.orgId || ''));
+    if (!db.organisations.some((o) => o.organisation_id.toUpperCase() === effectiveOrgId.toUpperCase())) {
+      res.status(400).json({
+        ok: false,
+        code: 'ORGANISATION_NOT_FOUND',
+        error: `Target organisation ${effectiveOrgId} does not exist. Register the organisation first.`,
+      });
+      return;
+    }
     const name = String(req.body?.name || '').trim();
     const rawEmail = String(req.body?.email || '').trim();
     const rawMobile = String(req.body?.mobile || '').trim();
@@ -1932,10 +2053,65 @@ export function createErpRouter(): express.Router {
         ? `Direct Admin Registration · ACTIVE · ${department} · ${newUser.roleTitle} · Custom password configured`
         : `Direct Admin Registration · ACTIVE · ${department} · ${newUser.roleTitle} · Single-use activation token issued (expires ${issued!.expiresAt})`,
     });
+    const prevDb = db;
     saveErpStore(nextDb);
+    const persistRes = await flushPendingPostgresWritesChecked();
+    if (!persistRes.ok) {
+      restoreCachedErpStore(prevDb);
+      logAuthDiag({
+        reqId,
+        method: req.method,
+        path: '/api/erp/users/direct-create',
+        authSource: req.headers.authorization ? 'bearer' : 'cookie',
+        outcome: 'ERROR',
+        failureCategory: 'DB_PERSIST_FAILED',
+        userId: actor.id,
+        roleTemplate: actor.roleTemplate,
+        orgId: effectiveOrgId,
+        dbOutcome: 'PG_WRITE_FAILED',
+        httpStatus: 503,
+      });
+      res.status(503).json({
+        ok: false,
+        code: 'DB_PERSIST_FAILED',
+        error: 'Unable to save new user to PostgreSQL. No changes were committed.',
+      });
+      return;
+    }
+
+    let persistenceVerified = Boolean(persistRes.skipped);
+    if (envCfg.databaseUrl) {
+      const regRes = await upsertUserToPostgres(newUser);
+      const verifyRes = regRes.ok ? await verifyUserInPostgres(newUser.id, effectiveOrgId) : null;
+      if (!regRes.ok || !verifyRes?.verified) {
+        restoreCachedErpStore(prevDb);
+        res.status(503).json({
+          ok: false,
+          code: 'DB_VERIFY_FAILED',
+          error: 'User creation could not be verified in Supabase PostgreSQL. Please retry.',
+        });
+        return;
+      }
+      persistenceVerified = true;
+    }
+
+    logAuthDiag({
+      reqId,
+      method: req.method,
+      path: '/api/erp/users/direct-create',
+      authSource: req.headers.authorization ? 'bearer' : 'cookie',
+      outcome: 'ALLOW',
+      userId: actor.id,
+      roleTemplate: actor.roleTemplate,
+      orgId: effectiveOrgId,
+      dbOutcome: persistRes.skipped ? 'LOCAL_STORE_SAVED' : 'PG_COMMITTED_AND_VERIFIED',
+      httpStatus: 200,
+    });
 
     res.json({
       ok: true,
+      persistenceVerified,
+      storageMode: getPersistenceStatus().mode,
       user: sanitizeUserForClient(newUser),
       ...(issued
         ? {
@@ -2204,7 +2380,7 @@ export function createErpRouter(): express.Router {
   });
 
   // Admin RBAC User Directory — Strictly restricted to SUPER_ADMIN or SUPER_SUPER_DEVELOPER
-  router.get('/erp/users', requireAuth, (req: AuthedRequest, res) => {
+  router.get('/erp/users', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     if (!user.isSuperDeveloper && !user.isSuperAdmin && user.roleTemplate !== 'SUPER_ADMIN') {
       res.status(403).json({
@@ -2213,12 +2389,13 @@ export function createErpRouter(): express.Router {
       });
       return;
     }
+    await refreshStoreFromPostgresIfStale(0, true);
     const db = getErpStoreSync();
     const effectiveOrgId = resolveEffectiveOrg(user, String(req.query.orgId || ''));
     const users = db.users
       .filter((u) => !u.isSuperDeveloper && u.organisation_id === effectiveOrgId)
       .map(sanitizeUserForClient);
-    res.json({ ok: true, users });
+    res.json({ ok: true, storageMode: getPersistenceStatus().mode, users });
   });
 
   // Approve Pending User (handles both PENDING_APPROVAL and PENDING_ADMIN_APPROVAL)
@@ -2475,10 +2652,18 @@ export function createErpRouter(): express.Router {
   });
 
   // ---------------- SUPER ADMIN DYNAMIC SCHEMA, PRESETS & ENABLED MODULES ----------------
-  router.put('/erp/organisations/:orgId/schema', requireAuth, (req: AuthedRequest, res) => {
+  router.put('/erp/organisations/:orgId/schema', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (!actor.isSuperDeveloper && !actor.isSuperAdmin && actor.roleTemplate !== 'SUPER_ADMIN') {
       res.status(403).json({ ok: false, error: 'Super Admin access required to customize organisation schema.' });
+      return;
+    }
+    if (isEphemeralVercelWithoutDb()) {
+      res.status(503).json({
+        ok: false,
+        code: 'DATABASE_NOT_CONFIGURED',
+        error: 'DATABASE_URL is not configured in Vercel Environment Variables. Cannot persist schema changes permanently.',
+      });
       return;
     }
     const targetOrgId = String(req.params.orgId || '').trim().toUpperCase();
@@ -2486,6 +2671,7 @@ export function createErpRouter(): express.Router {
       res.status(403).json({ ok: false, error: 'Cannot modify another organisation schema.' });
       return;
     }
+    await refreshStoreFromPostgresIfStale(0, true);
     const db = getErpStoreSync();
     const org = db.organisations.find((o) => o.organisation_id.toUpperCase() === targetOrgId);
     if (!org) {
@@ -2609,13 +2795,49 @@ export function createErpRouter(): express.Router {
         ? `Applied preset: ${preset.label} (${preset.specializedModuleTitle})`
         : 'Updated custom labels, columns & module layout',
     });
+    const prevDb = db;
+    const updatedOrg = nextDb.organisations.find((o) => o.organisation_id === org.organisation_id)!;
     saveErpStore(nextDb);
+    const persistRes = await flushPendingPostgresWritesChecked();
+    if (!persistRes.ok) {
+      restoreCachedErpStore(prevDb);
+      res.status(503).json({
+        ok: false,
+        code: 'DB_PERSIST_FAILED',
+        error: 'Unable to persist organisation updates to PostgreSQL. No changes were committed.',
+      });
+      return;
+    }
+    if (loadAndValidateEnv().databaseUrl) {
+      const regRes = await upsertOrganisationToPostgres({
+        organisation_id: updatedOrg.organisation_id,
+        name: updatedOrg.name,
+        industry: updatedOrg.industry,
+        gstin: updatedOrg.gstin,
+        city: updatedOrg.city,
+        enabledModules: updatedOrg.enabledModules,
+        schemaConfig: updatedOrg.schemaConfig,
+        createdByUserId: updatedOrg.createdByUserId,
+        createdAt: updatedOrg.createdAt,
+      });
+      if (!regRes.ok) {
+        restoreCachedErpStore(prevDb);
+        res.status(503).json({
+          ok: false,
+          code: 'DB_REGISTRY_SYNC_FAILED',
+          error: 'Unable to sync organisation update to PostgreSQL registry.',
+        });
+        return;
+      }
+    }
+    const latestDb = getErpStoreSync();
     res.json({
       ok: true,
+      storageMode: getPersistenceStatus().mode,
       message: preset
         ? `Applied "${preset.label}" preset and provisioned ${preset.specializedModuleTitle}.`
         : 'Organisation schema, labels & layout customization saved.',
-      data: filterWorkspacePayloadByRbac(nextDb, actor, org.organisation_id),
+      data: filterWorkspacePayloadByRbac(latestDb, actor, org.organisation_id),
     });
   });
 
@@ -3605,7 +3827,7 @@ export function createErpRouter(): express.Router {
   });
 
   // ---------------- SUPER-SUPER DEVELOPER SYSTEM PURGE CONSOLE (PASSWORD-VERIFIED, NO OTP) ----------------
-  router.post('/purge/execute', requireAuth, (req: AuthedRequest, res) => {
+  router.post('/purge/execute', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const cfg = loadAndValidateEnv();
     if (!user.isSuperDeveloper || user.email?.toLowerCase() !== cfg.superDevEmail) {
@@ -3790,6 +4012,7 @@ export function createErpRouter(): express.Router {
       newValue: 'PURGED via Super-Super Developer Password Authorization',
     });
     saveErpStore(purgedDb);
+    await flushPendingPostgresWrites();
 
     res.json({
       ok: true,
