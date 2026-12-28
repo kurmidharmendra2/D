@@ -92,6 +92,7 @@ export const REQUIRED_PG_MIGRATIONS = [
   '010_root_admin_security_mfa.sql',
   '011_vercel_runtime_state.sql',
   '012_permanent_org_persistence.sql',
+  '013_viva_proe_laboratory.sql',
 ];
 
 export interface PgReadinessStatus {

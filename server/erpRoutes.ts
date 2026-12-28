@@ -160,6 +160,7 @@ import {
   calculateSdAtp,
 } from './sdEngine.ts';
 import { generateAnnexureDocxTemplate, generateSopDocxTemplate } from './docxTemplates.ts';
+import { mountVivaProeRoutes } from './vivaProeRoutes.ts';
 
 interface AuthedRequest extends Request {
   authClaims?: SessionClaims;
@@ -5681,6 +5682,11 @@ Screen context: module=${currentModule}, authenticated=${isAuthenticated}, role=
   });
 
   mountFoundationRoutes(router, {
+    requireAuth,
+    resolveEffectiveOrg,
+  });
+
+  mountVivaProeRoutes(router, {
     requireAuth,
     resolveEffectiveOrg,
   });

@@ -15,6 +15,7 @@ import type {
 import type { ESignRecord } from '../config/esign.config.ts';
 import type { WorkflowPolicyRule } from '../config/enterpriseIntelligence.config.ts';
 import type { RootConfigVersion, RootControlConfig } from '../config/rootControl.config.ts';
+import type { VivaProeStoreState } from './vivaProe.ts';
 
 export type { GranularAction, GranularPrivilegeOverrides, SuiteModuleKey };
 
@@ -28,6 +29,7 @@ export type ModuleKey =
   | 'fi'
   | 'co'
   | 'qm'
+  | 'viva_proe'
   | 'pm'
   | 'plm'
   | 'ps'
@@ -2288,6 +2290,7 @@ export interface ErpDatabaseState {
   ppFgHandovers?: PpFgHandoverRecord[];
   ppOrderCostings?: PpOrderCostingRecord[];
   ppDeviations?: PpDeviationRecord[];
+  vivaProe?: VivaProeStoreState;
   sdEnterpriseAreas?: SdEnterpriseArea[];
   sdPricingConditions?: SdPricingCondition[];
   sdInquiries?: SdInquiryRecord[];

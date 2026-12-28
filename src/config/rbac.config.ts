@@ -607,6 +607,7 @@ export function mapModuleKeyToRbacId(moduleKey: ModuleKey): ModuleId | null {
     case 'ps':
       return 'PRODUCTION_BMR';
     case 'qm':
+    case 'viva_proe':
       return 'LIMS_QC';
     case 'pm':
     case 'industry_ops':

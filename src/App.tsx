@@ -52,6 +52,7 @@ import { SapPpView } from './components/erp/SapPpView';
 import { SapSdView } from './components/erp/SapSdView';
 import { SapFiCoView } from './components/erp/SapFiCoView';
 import { SapQmView } from './components/erp/SapQmView';
+import { VivaProeView } from './components/erp/VivaProeView';
 import { SapPmView } from './components/erp/SapPmView';
 import { SapPlmPsView } from './components/erp/SapPlmPsView';
 import { SecurityGateView } from './components/erp/SecurityGateView';
@@ -162,6 +163,7 @@ const SAP_NAV_GROUPS: NavGroup[] = [
     group: 'MODULE 3 – Quality, R&D & Plant Operations',
     items: [
       { key: 'qm', label: 'Quality Management (QA & QC Lab)', icon: FlaskConical },
+      { key: 'viva_proe', label: 'VIVA-ProE | Drug Testing & Tox Lab', icon: FlaskConical },
       { key: 'elog', label: 'Electronic Logbook (eLog)', icon: ClipboardList },
       { key: 'pm', label: 'Plant Maintenance', icon: Wrench },
       { key: 'scada_monitor', label: 'SCADA Temp & RH Monitor', icon: Thermometer },
@@ -599,6 +601,8 @@ const ErpWorkspaceShell: React.FC = () => {
         return <SapFiCoView initialTab="co" />;
       case 'qm':
         return <SapQmView />;
+      case 'viva_proe':
+        return <VivaProeView onNavigateModule={setActiveModule} />;
       case 'elog':
         return <ELogView />;
       case 'pm':

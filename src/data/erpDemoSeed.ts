@@ -23,6 +23,7 @@ export const ALL_MODULES: Array<{ key: ModuleKey; label: string; group: string }
   { key: 'fi', label: 'Finance & Accounting (GST)', group: 'Finance & Controlling' },
   { key: 'co', label: 'Cost Management', group: 'Finance & Controlling' },
   { key: 'qm', label: 'Quality Management (QC Lab & QA)', group: 'Quality, Plant & R&D' },
+  { key: 'viva_proe', label: 'VIVA-ProE | Drug Testing & Toxicology Lab', group: 'Quality, Plant & R&D' },
   { key: 'pm', label: 'Plant Maintenance & Calibration', group: 'Quality, Plant & R&D' },
   { key: 'plm', label: 'Product Lifecycle Management', group: 'Quality, Plant & R&D' },
   { key: 'ps', label: 'Project Management (CapEx)', group: 'Quality, Plant & R&D' },
@@ -94,7 +95,7 @@ export function buildPrivilegesForRole(role: RoleTemplate): UserPrivilegeMatrix 
     } else if (role === 'AUDITOR_QA') {
       // Auditor / QA Lead: Read-only audit trail + operational logs, QA approve sign-off, zero user-directory edit/add/delete
       matrix[mod.key] =
-        mod.key === 'qm' || mod.key === 'elog' || mod.key === 'suite_trackwise' || mod.key === 'suite_edms'
+        mod.key === 'qm' || mod.key === 'viva_proe' || mod.key === 'elog' || mod.key === 'suite_trackwise' || mod.key === 'suite_edms'
           ? makePriv(true, false, false, false, true)
           : mod.key === 'admin' ||
               mod.key === 'dashboard' ||
