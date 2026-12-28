@@ -39,7 +39,12 @@ let lastConnectionStatus: 'UNKNOWN' | 'CONNECTED' | 'ERROR' = 'UNKNOWN';
 let lastConnectionError: string | undefined;
 
 function sanitizePgError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : 'PostgreSQL connection error.';
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string' && err.trim()
+        ? err
+        : 'PostgreSQL connection error.';
   return raw
     .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DATABASE_URL]')
     .replace(/password=[^\s&;]+/gi, 'password=[REDACTED]')

@@ -1,43 +1,57 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
+import { sendApiError, sendClassifiedApiError } from './server/apiResponse.ts';
 import { createExpressApp, ensureAppReady } from './server/app.ts';
-import { loadAndValidateEnv } from './server/envConfig.ts';
-import { checkPostgresHealth } from './server/pgAdapter.ts';
 
-const app = createExpressApp();
+function isBundledProductionServer(): boolean {
+  const entry = process.argv[1] || '';
+  return entry.includes('dist-server') || entry.endsWith('server.js');
+}
+
+function createFailClosedConfigApp(bootstrapErr: unknown): express.Express {
+  const fallbackApp = express();
+  fallbackApp.get('/api/health', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      success: true,
+      service: 'dharmendra-erp-api',
+      runtime: process.env.VERCEL === '1' ? 'vercel-serverless' : 'node-server',
+      timestamp: new Date().toISOString(),
+      postgres: 'CONNECTION_ERROR',
+      persistenceMode: 'SERVER_CONFIG_ERROR',
+      data: {},
+      message: 'Server is running in fail-closed diagnostic mode due to configuration error.',
+    });
+  });
+  fallbackApp.use('/api', (req, res) => {
+    sendClassifiedApiError(req, res, bootstrapErr, 'startup_config');
+  });
+  return fallbackApp;
+}
 
 async function startServer() {
-  const envCfg = loadAndValidateEnv();
-  const isProd = envCfg.isProduction;
+  const isBundled = isBundledProductionServer();
+  const rawEnv = (process.env.APP_ENV || process.env.NODE_ENV || '').trim().toLowerCase();
+  const isProd = rawEnv === 'production' || rawEnv === 'prod' || isBundled;
 
-  if (isProd) {
-    const pgHealth = await checkPostgresHealth();
-    if (!pgHealth.ok) {
-      if (envCfg.strictProductionSecrets) {
-        throw new Error(
-          `[FATAL PRODUCTION DB ERROR] Refusing to start without verified PostgreSQL connection (STRICT_PRODUCTION_SECRETS=true): ${pgHealth.error}`
-        );
-      }
-      console.warn(
-        `[Dharmendra ERP Startup Warning] PostgreSQL not yet connected (${pgHealth.error}). Using local store fallback until DATABASE_URL is configured and STRICT_PRODUCTION_SECRETS=true is enabled.`
-      );
-    }
+  const listenPort = Number(process.env.PORT) || 3000;
+  let app: express.Express;
+  let bootstrapFailed = false;
+
+  try {
+    app = createExpressApp();
+  } catch (err) {
+    bootstrapFailed = true;
+    console.error('[Dharmendra ERP Startup Config Error] Running fail-closed HTTP listener:', err instanceof Error ? err.message : err);
+    app = createFailClosedConfigApp(err);
   }
-
-  await ensureAppReady();
 
   const distDir = path.resolve(process.cwd(), 'dist');
   const distIndex = path.join(distDir, 'index.html');
   const useStaticDist = isProd && fs.existsSync(distIndex);
 
-  if (isProd && !fs.existsSync(distIndex)) {
-    throw new Error(
-      `[FATAL PRODUCTION BUILD ERROR] Missing "${distIndex}". Run "npm run build" before starting in production.`
-    );
-  }
-
-  if (!useStaticDist) {
+  if (!useStaticDist && !isBundled) {
     app.get('/@vite/client', (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       res.type('application/javascript').send(`
@@ -90,11 +104,11 @@ export class ErrorOverlay extends (globalThis.HTMLElement || class {}) {}
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
+  } else if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));
     app.get('*', (req, res) => {
       if (req.path.startsWith('/api/')) {
-        res.status(404).json({ ok: false, error: 'API endpoint not found.' });
+        sendApiError(res, 404, 'NOT_FOUND', `API endpoint not found: ${req.method} ${req.path || ''}`);
         return;
       }
       if (!fs.existsSync(distIndex)) {
@@ -103,12 +117,32 @@ export class ErrorOverlay extends (globalThis.HTMLElement || class {}) {}
       }
       res.sendFile(distIndex);
     });
+  } else {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        sendApiError(res, 404, 'NOT_FOUND', `API endpoint not found: ${req.method} ${req.path || ''}`);
+        return;
+      }
+      res.status(503).send('Application static assets are missing. Run "npm run build" before starting.');
+    });
   }
 
-  const listenPort = isProd ? Number(process.env.PORT) || 3000 : 3000;
-  app.listen(listenPort, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${listenPort}`);
+  // Bind PORT immediately so Cloud Run / container health probes pass without blocking on external DBs.
+  await new Promise<void>((resolve, reject) => {
+    const server = app.listen(listenPort, '0.0.0.0', () => {
+      console.log(`Server listening on http://0.0.0.0:${listenPort}`);
+      resolve();
+    });
+    server.on('error', reject);
   });
+
+  if (!bootstrapFailed) {
+    // Initialize store/DB asynchronously; /api/* readiness gate awaits this and fails closed on errors.
+    void ensureAppReady().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[Dharmendra ERP Startup Warning] Store/DB initialization failed (API routes fail closed with 503): ${msg}`);
+    });
+  }
 }
 
 startServer().catch((err) => {

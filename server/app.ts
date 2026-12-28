@@ -135,6 +135,21 @@ export function createExpressApp(): express.Express {
     });
   });
 
+  // Fail-closed readiness gate: lets the HTTP server bind PORT immediately for Cloud Run
+  // health checks while ensuring ERP API routes never run against an uninitialized or invalid DB.
+  app.use('/api', async (req, res, next) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    try {
+      await ensureAppReady();
+      next();
+    } catch (err) {
+      sendClassifiedApiError(req, res, err, 'api_readiness_gate');
+    }
+  });
+
   app.use('/api', createErpRouter());
 
   function requireIntegrationAuth(req: express.Request, res: express.Response): boolean {
