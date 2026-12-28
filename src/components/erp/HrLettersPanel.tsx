@@ -173,19 +173,13 @@ export const HrLettersPanel: React.FC = () => {
     effectiveDate: string;
     subject: string;
     bodyText: string;
-  }>(() => {
-    const first = employees[0];
-    const built = first
-      ? buildDefaultLetterContent('OFFER_LETTER', first, orgName, today)
-      : buildCandidateLetterContent('OFFER_LETTER', EMPTY_CANDIDATE, orgName, today);
-    return {
-      empId: first?.id ?? NEW_CANDIDATE_OPTION,
-      letterType: 'OFFER_LETTER',
-      effectiveDate: today,
-      subject: built.subject,
-      bodyText: built.bodyText,
-    };
-  });
+  }>(() => ({
+    empId: '',
+    letterType: 'OFFER_LETTER',
+    effectiveDate: today,
+    subject: '',
+    bodyText: '',
+  }));
 
   const isNewCandidate = draft.empId === NEW_CANDIDATE_OPTION;
 
@@ -318,9 +312,7 @@ export const HrLettersPanel: React.FC = () => {
               onClick={() => {
                 setFormError('');
                 setBodyManuallyEdited(false);
-                const first = employees[0];
-                if (first) applyTemplate(first.id, draft.letterType, today);
-                else applyTemplate(NEW_CANDIDATE_OPTION, 'OFFER_LETTER', today, EMPTY_CANDIDATE);
+                setDraft({ empId: '', letterType: 'APPOINTMENT_LETTER', effectiveDate: today, subject: '', bodyText: '' });
                 setShowModal(true);
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0A6ED1] text-white rounded whitespace-nowrap"
@@ -475,6 +467,7 @@ export const HrLettersPanel: React.FC = () => {
                   onChange={(e) => applyTemplate(e.target.value, draft.letterType, draft.effectiveDate)}
                   className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                 >
+                  <option value="">Select Employee or Candidate – Mandatory</option>
                   <option value={NEW_CANDIDATE_OPTION}>+ New Candidate (Not Listed)</option>
                   {employees.map((e) => (
                     <option key={e.id} value={e.id}>{e.empCode} — {e.name}</option>

@@ -97,7 +97,7 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
   const [payslipPreview, setPayslipPreview] = useState<PayslipRecord | null>(null);
 
   const [exitForm, setExitForm] = useState({
-    empId: employees.find((e) => e.status === 'ACTIVE')?.id ?? employees[0]?.id ?? '',
+    empId: '',
     exitType: 'RESIGNATION' as ExitClearanceCase['exitType'],
     resignationDate: new Date().toISOString().slice(0, 10),
     noticePeriodDays: 30,
@@ -108,7 +108,7 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
   const [clearRemarksInput, setClearRemarksInput] = useState('Assets & tools returned; zero dues.');
   const [fnfDaysInput, setFnfDaysInput] = useState({ payableDays: 22, leaveEncashmentDays: 6 });
 
-  const [bioEmpId, setBioEmpId] = useState(employees[0]?.id ?? '');
+  const [bioEmpId, setBioEmpId] = useState('');
   const [bioDate, setBioDate] = useState(new Date().toISOString().slice(0, 10));
   const [bioShift, setBioShift] = useState('General (09:00-18:00)');
   const [bioInTime, setBioInTime] = useState('09:05');
@@ -152,9 +152,9 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
   });
 
   const [leaveForm, setLeaveForm] = useState({
-    empCode: employees[0]?.empCode ?? 'EMP-001',
-    empName: employees[0]?.name ?? 'Employee',
-    department: employees[0]?.department ?? DEPARTMENTS[2],
+    empCode: '',
+    empName: '',
+    department: '',
     leaveType: 'PAID_EARNED' as const,
     fromDate: new Date().toISOString().slice(0, 10),
     toDate: new Date().toISOString().slice(0, 10),
@@ -338,11 +338,12 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
                 <div className="col-span-2 sm:col-span-2">
                   <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Employee</label>
                   <select
-                    value={bioEmpId || employees[0].id}
+                    value={bioEmpId}
                     onChange={(e) => setBioEmpId(e.target.value)}
                     className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                   >
-                    {employees.map((e) => (
+                    <option value="">Select Employee – Mandatory</option>
+                    {employees.filter((e) => e.status === 'ACTIVE').map((e) => (
                       <option key={e.id} value={e.id}>{e.empCode} — {e.name}</option>
                     ))}
                   </select>
@@ -397,8 +398,10 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
-                    biometricCheckIn(bioEmpId || employees[0].id, bioOtHours, {
+                  disabled={!bioEmpId}
+                  onClick={() => {
+                    if (!bioEmpId) return;
+                    biometricCheckIn(bioEmpId, bioOtHours, {
                       date: bioDate,
                       shiftName: bioShift,
                       checkInTime: bioInTime,
@@ -406,9 +409,9 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
                       status: bioStatus,
                       lateMark: bioLateMark,
                       earlyOutMark: bioEarlyOutMark,
-                    })
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded whitespace-nowrap shrink-0"
+                    });
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded whitespace-nowrap shrink-0"
                 >
                   <Fingerprint className="w-4 h-4" />
                   Record Attendance (Synced to Payroll)
@@ -1014,10 +1017,12 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
                   onChange={(e) => {
                     const emp = employees.find((x) => x.empCode === e.target.value);
                     if (emp) setLeaveForm({ ...leaveForm, empCode: emp.empCode, empName: emp.name, department: emp.department });
+                    else setLeaveForm({ ...leaveForm, empCode: '', empName: '', department: '' });
                   }}
                   className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                 >
-                  {employees.map((e) => <option key={e.id} value={e.empCode}>{e.empCode} — {e.name}</option>)}
+                  <option value="">Select Employee – Mandatory</option>
+                  {employees.filter((e) => e.status === 'ACTIVE').map((e) => <option key={e.id} value={e.empCode}>{e.empCode} — {e.name}</option>)}
                 </select>
               </div>
               <div><label className="block font-semibold mb-1">Days</label><input type="number" min={1} value={leaveForm.days} onChange={(e) => setLeaveForm({ ...leaveForm, days: Number(e.target.value) })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
@@ -1026,7 +1031,7 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowLeaveModal(false)} className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded">Cancel</button>
-              <button type="button" onClick={() => { createLeaveRequest(leaveForm); setShowLeaveModal(false); setTab('leaves'); }} className="px-3.5 py-1.5 text-xs font-semibold bg-[#0A6ED1] text-white rounded">Submit Request</button>
+              <button type="button" disabled={!leaveForm.empCode} onClick={() => { if (!leaveForm.empCode) return; createLeaveRequest(leaveForm); setShowLeaveModal(false); setTab('leaves'); }} className="px-3.5 py-1.5 text-xs font-semibold bg-[#0A6ED1] disabled:opacity-50 text-white rounded">Submit Request</button>
             </div>
           </div>
         </div>
@@ -1063,10 +1068,11 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
               <div className="col-span-2">
                 <label className="block font-semibold mb-1">Employee</label>
                 <select
-                  value={exitForm.empId || employees[0]?.id || ''}
+                  value={exitForm.empId}
                   onChange={(e) => setExitForm({ ...exitForm, empId: e.target.value })}
                   className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
                 >
+                  <option value="">Select Employee – Mandatory</option>
                   {employees.filter((e) => e.status !== 'OFFBOARDED').map((e) => (
                     <option key={e.id} value={e.id}>{e.empCode} — {e.name} ({e.status})</option>
                   ))}
@@ -1106,14 +1112,14 @@ export const SapHcmPayrollView: React.FC<{ initialTab?: 'hcm' | 'payroll' }> = (
               <button type="button" onClick={() => setShowExitModal(false)} className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded">Cancel</button>
               <button
                 type="button"
+                disabled={!exitForm.empId}
                 onClick={() => {
-                  const targetEmp = exitForm.empId || employees[0]?.id;
-                  if (!targetEmp) return;
-                  initiateEmployeeExit({ ...exitForm, empId: targetEmp });
+                  if (!exitForm.empId) return;
+                  initiateEmployeeExit({ ...exitForm, empId: exitForm.empId });
                   setShowExitModal(false);
                   setTab('exit');
                 }}
-                className="px-3.5 py-1.5 text-xs font-semibold bg-[#0A6ED1] text-white rounded"
+                className="px-3.5 py-1.5 text-xs font-semibold bg-[#0A6ED1] disabled:opacity-50 text-white rounded"
               >
                 Create 7-Dept No-Dues Checklist
               </button>

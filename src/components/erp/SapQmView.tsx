@@ -24,10 +24,12 @@ import { UniversalPrintModal } from './PrintDocuments';
 import { SopQuestionsSetupSection } from './SopQuestionsSetupSection';
 import { ControlledSopReaderModal } from './ControlledSopReaderModal';
 import type {
+  ChangeControlRecord,
   DeviationRecord,
   MarketComplaintRecord,
   QcInspectionLot,
   QcTestParameter,
+  SopAuthoredContent,
   SopDocument,
 } from '../../types/erp';
 
@@ -52,6 +54,9 @@ export const SapQmView: React.FC = () => {
     loginLimsSample,
     decideQcLot,
     createSop,
+    updateSopDraftContent,
+    reviseSop,
+    transitionSopLifecycle,
     attachSopDocx,
     advanceSopApproval,
     toggleSopTraineeDownload,
@@ -63,7 +68,7 @@ export const SapQmView: React.FC = () => {
     createCapa,
     closeCapa,
     createChangeControl,
-    approveChangeControl,
+    advanceChangeControl,
     createMarketComplaint,
     updateQmsRecord,
   } = useErp();
@@ -117,6 +122,38 @@ export const SapQmView: React.FC = () => {
     sampleQty: '100 g',
   });
 
+  const [sopCreationMode, setSopCreationMode] = useState<'AUTHORED' | 'UPLOADED'>('AUTHORED');
+  const [sopModalError, setSopModalError] = useState('');
+  const [sopAuthoredDraft, setSopAuthoredDraft] = useState<SopAuthoredContent>({
+    purpose: '',
+    scope: '',
+    responsibilities: '',
+    precautions: '',
+    materialsEquipment: '',
+    procedure: '',
+    references: '',
+    annexuresSummary: '',
+    revisionHistory: 'v1.0 — Initial controlled issue.',
+  });
+  const [editingDraftSopId, setEditingDraftSopId] = useState<string | null>(null);
+  const [editDraftContent, setEditDraftContent] = useState<SopAuthoredContent>({});
+  const [reviseTarget, setReviseTarget] = useState<SopDocument | null>(null);
+  const [reviseForm, setReviseForm] = useState({ newVersion: '', reason: '', changeControlId: '', retrainingImpactNote: '' });
+  const [lifecycleTarget, setLifecycleTarget] = useState<{ sop: SopDocument; status: 'REVIEW_DUE' | 'WITHDRAWN' } | null>(null);
+  const [lifecycleReason, setLifecycleReason] = useState('');
+  const [ccfWorkflowTarget, setCcfWorkflowTarget] = useState<ChangeControlRecord | null>(null);
+  const [ccfActionError, setCcfActionError] = useState('');
+  const [ccfStepForm, setCcfStepForm] = useState({
+    cftMemberName: '',
+    cftMemberDept: DEPARTMENTS[4],
+    cftMemberRole: 'Reviewer',
+    impactAssessment: '',
+    implementationSummary: '',
+    linkedSopId: '',
+    linkedTrainingNos: '',
+    effectivenessVerification: '',
+  });
+
   const [sopForm, setSopForm] = useState({
     sopNumber: `SOP-QA-${Math.floor(110 + Math.random() * 880)}`,
     docCategory: 'SOP' as NonNullable<SopDocument['docCategory']>,
@@ -131,19 +168,34 @@ export const SapQmView: React.FC = () => {
   });
 
   const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  const validateDocxFile = (file: File | undefined): string | null => {
+  const PDF_MIME = 'application/pdf';
+  const validateSopFile = (file: File | undefined, allowPdf: boolean): string | null => {
     if (!file) return null;
-    if (!file.name.toLowerCase().endsWith('.docx')) {
-      return `Rejected "${file.name}". Only Microsoft Word (.docx) files are accepted for SOPs and Annexures.`;
+    const lower = file.name.toLowerCase();
+    const isDocx = lower.endsWith('.docx');
+    const isPdf = lower.endsWith('.pdf');
+    if (!isDocx && !(allowPdf && isPdf)) {
+      return allowPdf
+        ? `Rejected "${file.name}". Only authorized PDF (.pdf) or Microsoft Word (.docx) files are accepted for SOPs.`
+        : `Rejected "${file.name}". Only Microsoft Word (.docx) files are accepted for Annexures.`;
     }
-    if (file.type && file.type !== DOCX_MIME) {
-      return `Invalid file MIME type (${file.type}). Upload a genuine .docx document created from the predefined template.`;
+    if (isDocx && file.type && file.type !== DOCX_MIME) {
+      return `Invalid DOCX MIME type (${file.type}). Upload a genuine .docx document.`;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      return 'File exceeds the 5 MB maximum limit.';
+    if (isPdf && file.type && file.type !== PDF_MIME) {
+      return `Invalid PDF MIME type (${file.type}). Upload a genuine .pdf document.`;
+    }
+    const maxBytes = allowPdf ? 10 * 1024 * 1024 : 5 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      return `File exceeds the ${allowPdf ? '10 MB' : '5 MB'} maximum limit.`;
+    }
+    if (file.size === 0) {
+      return 'Empty file rejected.';
     }
     return null;
   };
+  const resolveSopMime = (file: File): string =>
+    file.name.toLowerCase().endsWith('.pdf') ? PDF_MIME : DOCX_MIME;
   const readFileBase64 = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -207,11 +259,14 @@ export const SapQmView: React.FC = () => {
   };
 
   const statusTone = (status: string) => {
-    if (status === 'RELEASED' || status === 'EFFECTIVE' || status === 'CLOSED' || status === 'VERIFIED_CLOSED' || status === 'QA_APPROVED' || status === 'IMPLEMENTED') {
+    if (status === 'RELEASED' || status === 'EFFECTIVE' || status === 'CLOSED' || status === 'VERIFIED_CLOSED' || status === 'QA_APPROVED' || status === 'IMPLEMENTED' || status === 'EFFECTIVENESS_VERIFIED') {
       return 'text-emerald-600 dark:text-emerald-400';
     }
-    if (status === 'REJECTED' || status === 'CRITICAL' || status === 'OBSOLETE') {
+    if (status === 'REJECTED' || status === 'CRITICAL' || status === 'OBSOLETE' || status === 'WITHDRAWN') {
       return 'text-rose-600 dark:text-rose-400';
+    }
+    if (status === 'SUPERSEDED') {
+      return 'text-slate-500 dark:text-slate-400';
     }
     return 'text-amber-600 dark:text-amber-400';
   };
@@ -233,8 +288,11 @@ export const SapQmView: React.FC = () => {
               <Plus className="w-3.5 h-3.5" />
               Login Sample
             </button>
-            <button type="button" onClick={() => setShowSopModal(true)} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0">
-              + New Doc / SOP
+            <button type="button" onClick={() => { setSopCreationMode('AUTHORED'); setSopUploadError(''); setSopModalError(''); setShowSopModal(true); }} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0">
+              + Create SOP (ERP)
+            </button>
+            <button type="button" onClick={() => { setSopCreationMode('UPLOADED'); setSopUploadError(''); setSopModalError(''); setShowSopModal(true); }} className="px-3 py-1.5 text-xs font-semibold border border-[#0A6ED1] text-[#0A6ED1] dark:text-sky-400 rounded hover:bg-sky-50 dark:hover:bg-sky-950/30 whitespace-nowrap shrink-0">
+              + Upload SOP (PDF/DOCX)
             </button>
             <button type="button" onClick={() => setShowDevModal(true)} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0">
               + Log Deviation
@@ -408,7 +466,7 @@ export const SapQmView: React.FC = () => {
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md px-4 py-2.5 text-xs">
             <div className="text-slate-600 dark:text-slate-300">
-              <strong>Predefined Format Enforcement:</strong> All Drafted SOPs &amp; Annexures must be uploaded strictly as <span className="font-mono font-bold">.docx</span> and pass the 5-tier Dept → QA approval chain before becoming Effective.
+              <strong>Controlled EDMS Creation:</strong> Either <strong>Author structured SOP inside ERP</strong> (Method A) or <strong>Upload authorized PDF / DOCX</strong> (Method B, SHA-256 verified). Metadata-only records cannot become Effective.
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button
@@ -456,9 +514,16 @@ export const SapQmView: React.FC = () => {
                       <td className="py-2.5 px-3 font-mono">
                         <div>v{s.version}{s.controlledCopyNo ? ` · ${s.controlledCopyNo}` : ''}</div>
                         <div className="text-[10px] text-slate-500">
-                          {s.sopDocxName ? `SOP: ${s.sopDocxName}` : 'No .docx yet'}
+                          {s.creationMode === 'AUTHORED' || (s.authoredContent?.procedure && !s.sopDocxName)
+                            ? 'Authored in ERP'
+                            : s.sopDocxName
+                              ? `File: ${s.sopDocxName}`
+                              : 'No file or content yet'}
                           {s.annexures && s.annexures.length > 0 ? ` · ${s.annexures.length} Annex` : ''}
                         </div>
+                        {s.sopDocumentChecksum && (
+                          <div className="text-[9px] text-slate-400">SHA256: {s.sopDocumentChecksum.slice(0, 12)}…</div>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 tabular-data text-slate-500">{s.effectiveDate} → {s.nextReviewDate}</td>
                       <td className="py-2.5 px-3 text-[11px] font-semibold text-[#0A6ED1] dark:text-sky-400">
@@ -615,11 +680,11 @@ export const SapQmView: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-[11px] font-semibold uppercase text-slate-500">
                 <th className="py-2.5 px-3">CCF No.</th>
-                <th className="py-2.5 px-3">Title & Category</th>
-                <th className="py-2.5 px-3">Impact Assessment</th>
-                <th className="py-2.5 px-3">Requested By</th>
+                <th className="py-2.5 px-3">Title &amp; Category</th>
+                <th className="py-2.5 px-3">CFT &amp; Impact Assessment</th>
+                <th className="py-2.5 px-3">Links / Requested By</th>
                 <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 px-3 text-right">QA Decision</th>
+                <th className="py-2.5 px-3 text-right">Workflow Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -630,15 +695,49 @@ export const SapQmView: React.FC = () => {
                     <div className="font-semibold text-slate-900 dark:text-white">{cc.title}</div>
                     <div className="text-[11px] text-slate-500">{cc.category}</div>
                   </td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">{cc.impactSummary}</td>
-                  <td className="py-2.5 px-3">{cc.requestedBy}</td>
+                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
+                    <div>{cc.impactAssessment || cc.impactSummary}</div>
+                    {cc.cftMembers && cc.cftMembers.length > 0 && (
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        CFT: {cc.cftMembers.map((m) => `${m.name} (${m.department})`).join(', ')}
+                      </div>
+                    )}
+                    {cc.effectivenessVerification && (
+                      <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
+                        Effectiveness: {cc.effectivenessVerification}
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <div>{cc.requestedBy}</div>
+                    {cc.linkedSopNumber && (
+                      <div className="text-[10px] font-mono text-[#0A6ED1]">SOP: {cc.linkedSopNumber}</div>
+                    )}
+                  </td>
                   <td className="py-2.5 px-3 font-semibold">
                     <span className={statusTone(cc.status)}>{cc.status.replace(/_/g, ' ')}</span>
                   </td>
                   <td className="py-2.5 px-3 text-right">
-                    {canApprove && cc.status === 'PROPOSED' && (
-                      <button type="button" onClick={() => approveChangeControl(cc.id)} className="px-2.5 py-1 text-[11px] font-semibold bg-[#0A6ED1] text-white rounded whitespace-nowrap shrink-0">
-                        Approve CCF
+                    {(canEdit || canApprove) && cc.status !== 'CLOSED' && cc.status !== 'REJECTED' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCcfWorkflowTarget(cc);
+                          setCcfActionError('');
+                          setCcfStepForm({
+                            cftMemberName: '',
+                            cftMemberDept: DEPARTMENTS[4],
+                            cftMemberRole: 'Reviewer',
+                            impactAssessment: cc.impactAssessment || cc.impactSummary || '',
+                            implementationSummary: cc.implementationSummary || '',
+                            linkedSopId: cc.linkedSopId || '',
+                            linkedTrainingNos: (cc.linkedTrainingNos ?? []).join(', '),
+                            effectivenessVerification: cc.effectivenessVerification || '',
+                          });
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-semibold bg-[#0A6ED1] text-white rounded whitespace-nowrap shrink-0"
+                      >
+                        Manage CCF Stage
                       </button>
                     )}
                   </td>
@@ -834,33 +933,55 @@ export const SapQmView: React.FC = () => {
         </div>
       )}
 
-      {/* Modal: SOP / EDMS Creation with Predefined .docx Enforcement */}
+      {/* Modal: Separated SOP Creation (Method A: Author in ERP | Method B: Upload PDF/DOCX) */}
       {showSopModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <h3 className="text-sm font-bold">Draft Controlled SOP (EDMS · 5-Tier Dept → QA)</h3>
-              <button type="button" onClick={() => { setShowSopModal(false); setSopUploadError(''); }} className="text-slate-400"><X className="w-4 h-4" /></button>
+              <h3 className="text-sm font-bold">
+                {sopCreationMode === 'AUTHORED'
+                  ? 'Method A — Author Controlled SOP inside ERP'
+                  : 'Method B — Upload Existing SOP (PDF / DOCX)'}
+              </h3>
+              <button type="button" onClick={() => { setShowSopModal(false); setSopUploadError(''); setSopModalError(''); }} className="text-slate-400"><X className="w-4 h-4" /></button>
             </div>
-            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="font-semibold text-slate-600 dark:text-slate-300">Download Predefined Templates:</span>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={() => void downloadSopTemplate('sop')} className="inline-flex items-center gap-1 font-semibold text-[#0A6ED1] hover:underline">
-                  <Download className="w-3 h-3" /> SOP .docx
-                </button>
-                <button type="button" onClick={() => void downloadSopTemplate('annexure')} className="inline-flex items-center gap-1 font-semibold text-[#0A6ED1] hover:underline">
-                  <Download className="w-3 h-3" /> Annexure .docx
-                </button>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => { setSopCreationMode('AUTHORED'); setSopUploadError(''); setSopModalError(''); }}
+                className={`px-3 py-2 rounded font-semibold border ${sopCreationMode === 'AUTHORED' ? 'bg-[#0A6ED1] text-white border-[#0A6ED1]' : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+              >
+                Method A: Create SOP inside ERP
+              </button>
+              <button
+                type="button"
+                onClick={() => { setSopCreationMode('UPLOADED'); setSopUploadError(''); setSopModalError(''); }}
+                className={`px-3 py-2 rounded font-semibold border ${sopCreationMode === 'UPLOADED' ? 'bg-[#0A6ED1] text-white border-[#0A6ED1]' : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+              >
+                Method B: Upload Existing PDF / DOCX
+              </button>
+            </div>
+            {sopCreationMode === 'UPLOADED' && (
+              <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">Download Predefined Templates:</span>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => void downloadSopTemplate('sop')} className="inline-flex items-center gap-1 font-semibold text-[#0A6ED1] hover:underline">
+                    <Download className="w-3 h-3" /> SOP .docx
+                  </button>
+                  <button type="button" onClick={() => void downloadSopTemplate('annexure')} className="inline-flex items-center gap-1 font-semibold text-[#0A6ED1] hover:underline">
+                    <Download className="w-3 h-3" /> Annexure .docx
+                  </button>
+                </div>
               </div>
-            </div>
-            {sopUploadError && (
+            )}
+            {(sopUploadError || sopModalError) && (
               <div className="p-2.5 text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded">
-                {sopUploadError}
+                {sopUploadError || sopModalError}
               </div>
             )}
             <div className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div><label className="block font-semibold mb-1">Document No.</label><input value={sopForm.sopNumber} onChange={(e) => setSopForm({ ...sopForm, sopNumber: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono" /></div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div><label className="block font-semibold mb-1">Document No. *</label><input value={sopForm.sopNumber} onChange={(e) => setSopForm({ ...sopForm, sopNumber: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono" /></div>
                 <div>
                   <label className="block font-semibold mb-1">Category</label>
                   <select value={sopForm.docCategory} onChange={(e) => setSopForm({ ...sopForm, docCategory: e.target.value as NonNullable<SopDocument['docCategory']> })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950">
@@ -870,62 +991,83 @@ export const SapQmView: React.FC = () => {
                     <option value="POLICY">Quality Policy</option>
                   </select>
                 </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
                 <div><label className="block font-semibold mb-1">Version</label><input value={sopForm.version} onChange={(e) => setSopForm({ ...sopForm, version: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
-                <div><label className="block font-semibold mb-1">Controlled Copy No.</label><input value={sopForm.controlledCopyNo} onChange={(e) => setSopForm({ ...sopForm, controlledCopyNo: e.target.value })} placeholder="CC-2026-01" className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono" /></div>
+                <div><label className="block font-semibold mb-1">Controlled Copy</label><input value={sopForm.controlledCopyNo} onChange={(e) => setSopForm({ ...sopForm, controlledCopyNo: e.target.value })} placeholder="CC-2026-01" className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono" /></div>
               </div>
-              <div><label className="block font-semibold mb-1">Title *</label><input value={sopForm.title} onChange={(e) => setSopForm({ ...sopForm, title: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
-              <div>
-                <label className="block font-semibold mb-1">User Department</label>
-                <select value={sopForm.department} onChange={(e) => setSopForm({ ...sopForm, department: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950">
-                  {DEPARTMENTS.map((d) => <option key={d} value={d}>{d}</option>)}
-                </select>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2"><label className="block font-semibold mb-1">Title *</label><input value={sopForm.title} onChange={(e) => setSopForm({ ...sopForm, title: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
                 <div>
-                  <label className="block font-semibold mb-1">Drafted SOP File (.docx only)</label>
-                  <input
-                    type="file"
-                    accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      const err = validateDocxFile(f);
-                      if (err) {
-                        setSopUploadError(err);
-                        setSopDraftDocxFile(null);
-                        e.target.value = '';
-                        return;
-                      }
-                      setSopUploadError('');
-                      setSopDraftDocxFile(f ?? null);
-                    }}
-                    className="w-full text-[11px]"
-                  />
-                  {sopDraftDocxFile && <div className="text-[10px] text-emerald-600 mt-0.5 truncate">✓ {sopDraftDocxFile.name}</div>}
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">Annexure File (.docx only, optional)</label>
-                  <input
-                    type="file"
-                    accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      const err = validateDocxFile(f);
-                      if (err) {
-                        setSopUploadError(err);
-                        setSopDraftAnnexureFile(null);
-                        e.target.value = '';
-                        return;
-                      }
-                      setSopUploadError('');
-                      setSopDraftAnnexureFile(f ?? null);
-                    }}
-                    className="w-full text-[11px]"
-                  />
-                  {sopDraftAnnexureFile && <div className="text-[10px] text-emerald-600 mt-0.5 truncate">✓ {sopDraftAnnexureFile.name}</div>}
+                  <label className="block font-semibold mb-1">Department</label>
+                  <select value={sopForm.department} onChange={(e) => setSopForm({ ...sopForm, department: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950">
+                    {DEPARTMENTS.map((d) => <option key={d} value={d}>{d}</option>)}
+                  </select>
                 </div>
               </div>
+
+              {sopCreationMode === 'AUTHORED' ? (
+                <div className="space-y-2.5 border border-slate-200 dark:border-slate-800 rounded p-3 bg-slate-50/60 dark:bg-slate-950/40">
+                  <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Structured Controlled SOP Sections (Purpose, Scope &amp; Procedure required for QA activation)</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div><label className="block font-semibold mb-1">Purpose *</label><textarea rows={2} value={sopAuthoredDraft.purpose || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, purpose: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                    <div><label className="block font-semibold mb-1">Scope *</label><textarea rows={2} value={sopAuthoredDraft.scope || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, scope: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                    <div><label className="block font-semibold mb-1">Responsibilities</label><textarea rows={2} value={sopAuthoredDraft.responsibilities || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, responsibilities: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                    <div><label className="block font-semibold mb-1">Precautions &amp; Safety</label><textarea rows={2} value={sopAuthoredDraft.precautions || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, precautions: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                  </div>
+                  <div><label className="block font-semibold mb-1">Materials &amp; Equipment</label><textarea rows={2} value={sopAuthoredDraft.materialsEquipment || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, materialsEquipment: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                  <div><label className="block font-semibold mb-1">Procedure *</label><textarea rows={4} value={sopAuthoredDraft.procedure || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, procedure: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div><label className="block font-semibold mb-1">References</label><textarea rows={2} value={sopAuthoredDraft.references || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, references: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                    <div><label className="block font-semibold mb-1">Annexures Summary</label><textarea rows={2} value={sopAuthoredDraft.annexuresSummary || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, annexuresSummary: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                  </div>
+                  <div><label className="block font-semibold mb-1">Revision History</label><textarea rows={2} value={sopAuthoredDraft.revisionHistory || ''} onChange={(e) => setSopAuthoredDraft({ ...sopAuthoredDraft, revisionHistory: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border border-slate-200 dark:border-slate-800 rounded p-3 bg-slate-50/60 dark:bg-slate-950/40">
+                  <div>
+                    <label className="block font-semibold mb-1">Authorized SOP File (.pdf or .docx, max 10 MB) *</label>
+                    <input
+                      type="file"
+                      accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        const err = validateSopFile(f, true);
+                        if (err) {
+                          setSopUploadError(err);
+                          setSopDraftDocxFile(null);
+                          e.target.value = '';
+                          return;
+                        }
+                        setSopUploadError('');
+                        setSopDraftDocxFile(f ?? null);
+                      }}
+                      className="w-full text-[11px]"
+                    />
+                    {sopDraftDocxFile && <div className="text-[10px] text-emerald-600 mt-0.5 truncate">✓ {sopDraftDocxFile.name}</div>}
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Annexure File (.docx only, optional)</label>
+                    <input
+                      type="file"
+                      accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        const err = validateSopFile(f, false);
+                        if (err) {
+                          setSopUploadError(err);
+                          setSopDraftAnnexureFile(null);
+                          e.target.value = '';
+                          return;
+                        }
+                        setSopUploadError('');
+                        setSopDraftAnnexureFile(f ?? null);
+                      }}
+                      className="w-full text-[11px]"
+                    />
+                    {sopDraftAnnexureFile && <div className="text-[10px] text-emerald-600 mt-0.5 truncate">✓ {sopDraftAnnexureFile.name}</div>}
+                  </div>
+                </div>
+              )}
+
               <label className="flex items-center gap-2 font-semibold">
                 <input
                   type="checkbox"
@@ -937,28 +1079,50 @@ export const SapQmView: React.FC = () => {
               </label>
             </div>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => { setShowSopModal(false); setSopUploadError(''); }} className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded">Cancel</button>
+              <button type="button" onClick={() => { setShowSopModal(false); setSopUploadError(''); setSopModalError(''); }} className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded">Cancel</button>
               <button
                 type="button"
                 disabled={sopBusy}
                 onClick={async () => {
-                  if (!sopForm.title.trim()) return;
+                  if (!sopForm.title.trim()) { setSopModalError('SOP Title is required.'); return; }
+                  if (sopCreationMode === 'UPLOADED' && !sopDraftDocxFile) {
+                    setSopModalError('Please select an authorized PDF or DOCX SOP file for Method B upload.');
+                    return;
+                  }
+                  if (
+                    sopCreationMode === 'AUTHORED' &&
+                    (!sopAuthoredDraft.purpose?.trim() || !sopAuthoredDraft.scope?.trim() || !sopAuthoredDraft.procedure?.trim())
+                  ) {
+                    setSopModalError('Purpose, Scope, and Procedure are required to create a controlled authored SOP draft.');
+                    return;
+                  }
                   setSopBusy(true);
                   setSopUploadError('');
+                  setSopModalError('');
                   try {
-                    const created = await createSop({ ...sopForm, status: 'DRAFT', workflowStage: 'DRAFT' });
-                    if (created && sopDraftDocxFile) {
+                    const created = await createSop({
+                      ...sopForm,
+                      creationMode: sopCreationMode,
+                      authoredContent: sopCreationMode === 'AUTHORED' ? sopAuthoredDraft : undefined,
+                      status: 'DRAFT',
+                      workflowStage: 'DRAFT',
+                    });
+                    if (!created) {
+                      setSopModalError('Unable to create SOP draft. Check for duplicate SOP number/version.');
+                      return;
+                    }
+                    if (sopCreationMode === 'UPLOADED' && sopDraftDocxFile) {
                       const b64 = await readFileBase64(sopDraftDocxFile);
                       const doc = await uploadSopDocxFile({
                         recordRef: created.sopNumber,
                         fileName: sopDraftDocxFile.name,
-                        mimeType: DOCX_MIME,
+                        mimeType: resolveSopMime(sopDraftDocxFile),
                         base64Data: b64,
-                        remarks: 'Drafted SOP (.docx)',
+                        remarks: `Uploaded controlled SOP (${sopDraftDocxFile.name})`,
                       });
                       if (doc) await attachSopDocx({ sopId: created.id, docId: doc.id, fileName: doc.fileName });
                     }
-                    if (created && sopDraftAnnexureFile) {
+                    if (sopCreationMode === 'UPLOADED' && sopDraftAnnexureFile) {
                       const b64 = await readFileBase64(sopDraftAnnexureFile);
                       const doc = await uploadSopDocxFile({
                         recordRef: created.sopNumber,
@@ -980,6 +1144,7 @@ export const SapQmView: React.FC = () => {
                     }
                     setSopDraftDocxFile(null);
                     setSopDraftAnnexureFile(null);
+                    setSopAuthoredDraft({ purpose: '', scope: '', responsibilities: '', precautions: '', materialsEquipment: '', procedure: '', references: '', annexuresSummary: '', revisionHistory: 'v1.0 — Initial controlled issue.' });
                     setShowSopModal(false);
                     setTab('sops');
                   } finally {
@@ -988,7 +1153,7 @@ export const SapQmView: React.FC = () => {
                 }}
                 className="px-3.5 py-1.5 text-xs font-semibold bg-[#0A6ED1] text-white rounded disabled:opacity-50"
               >
-                {sopBusy ? 'Submitting...' : 'Submit Draft for Dept → QA Approval'}
+                {sopBusy ? 'Submitting...' : sopCreationMode === 'AUTHORED' ? 'Save Authored SOP Draft' : 'Upload & Submit SOP Draft'}
               </button>
             </div>
           </div>
@@ -1072,22 +1237,22 @@ export const SapQmView: React.FC = () => {
                         <Download className="w-3 h-3" /> Download
                       </button>
                     )}
-                    {can('qm', 'edit') && (
+                    {can('qm', 'edit') && !['EFFECTIVE', 'SUPERSEDED', 'WITHDRAWN', 'OBSOLETE'].includes(liveSop.status) && (
                       <label className="inline-flex items-center gap-1 px-2 py-1 border border-[#0A6ED1] text-[#0A6ED1] rounded cursor-pointer font-semibold">
-                        <Upload className="w-3 h-3" /> Upload SOP .docx
+                        <Upload className="w-3 h-3" /> Upload PDF / DOCX
                         <input
                           type="file"
-                          accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                          accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                           className="hidden"
                           onChange={async (e) => {
                             const f = e.target.files?.[0];
                             e.target.value = '';
-                            const err = validateDocxFile(f);
+                            const err = validateSopFile(f, true);
                             if (err) { setSopUploadError(err); return; }
                             if (!f) return;
                             setSopUploadError('');
                             const b64 = await readFileBase64(f);
-                            const doc = await uploadSopDocxFile({ recordRef: liveSop.sopNumber, fileName: f.name, mimeType: DOCX_MIME, base64Data: b64, remarks: 'Updated SOP .docx' });
+                            const doc = await uploadSopDocxFile({ recordRef: liveSop.sopNumber, fileName: f.name, mimeType: resolveSopMime(f), base64Data: b64, remarks: 'Updated SOP file' });
                             if (doc) await attachSopDocx({ sopId: liveSop.id, docId: doc.id, fileName: doc.fileName });
                           }}
                         />
@@ -1095,6 +1260,9 @@ export const SapQmView: React.FC = () => {
                     )}
                   </div>
                 </div>
+                {liveSop.sopDocumentChecksum && (
+                  <div className="text-[10px] font-mono text-slate-500">SHA-256 Checksum: {liveSop.sopDocumentChecksum}</div>
+                )}
                 {(liveSop.annexures ?? []).length > 0 && (
                   <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800">
                     {(liveSop.annexures ?? []).map((anx) => (
@@ -1109,7 +1277,7 @@ export const SapQmView: React.FC = () => {
                     ))}
                   </div>
                 )}
-                {can('qm', 'edit') && (
+                {can('qm', 'edit') && !['EFFECTIVE', 'SUPERSEDED', 'WITHDRAWN', 'OBSOLETE'].includes(liveSop.status) && (
                   <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                     <input value={annexureNoInput} onChange={(e) => setAnnexureNoInput(e.target.value)} placeholder="ANNEX-I" className="w-24 px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono text-[11px]" />
                     <input value={annexureTitleInput} onChange={(e) => setAnnexureTitleInput(e.target.value)} placeholder="Annexure title" className="flex-1 min-w-[140px] px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-[11px]" />
@@ -1122,7 +1290,7 @@ export const SapQmView: React.FC = () => {
                         onChange={async (e) => {
                           const f = e.target.files?.[0];
                           e.target.value = '';
-                          const err = validateDocxFile(f);
+                          const err = validateSopFile(f, false);
                           if (err) { setSopUploadError(err); return; }
                           if (!f) return;
                           setSopUploadError('');
@@ -1139,8 +1307,81 @@ export const SapQmView: React.FC = () => {
                 )}
               </div>
 
+              {/* Lifecycle Controls (Edit Draft / Revise / Review Due / Withdraw) */}
+              <div className="flex flex-wrap items-center gap-2 border border-slate-200 dark:border-slate-800 rounded p-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                {can('qm', 'edit') && ['DRAFT', 'REJECTED'].includes(liveSop.status) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingDraftSopId(liveSop.id);
+                      setEditDraftContent({ ...(liveSop.authoredContent ?? {}) });
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-semibold border border-[#0A6ED1] text-[#0A6ED1] rounded"
+                  >
+                    Edit Draft Content
+                  </button>
+                )}
+                {(can('qm', 'edit') || can('qm', 'approve')) && ['EFFECTIVE', 'REVIEW_DUE'].includes(liveSop.status) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parts = String(liveSop.version || '1.0').split('.');
+                      const nextVer = parts.length >= 2 && !Number.isNaN(Number(parts[0]))
+                        ? `${Number(parts[0]) + 1}.0`
+                        : `${liveSop.version}-rev`;
+                      setReviseTarget(liveSop);
+                      setReviseForm({ newVersion: nextVer, reason: '', changeControlId: '', retrainingImpactNote: '' });
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-[#0A6ED1] text-white rounded"
+                  >
+                    Revise SOP (New Draft Version)
+                  </button>
+                )}
+                {can('qm', 'approve') && liveSop.status === 'EFFECTIVE' && (
+                  <button
+                    type="button"
+                    onClick={() => { setLifecycleTarget({ sop: liveSop, status: 'REVIEW_DUE' }); setLifecycleReason(''); }}
+                    className="px-2.5 py-1 text-[11px] font-semibold border border-amber-500 text-amber-700 dark:text-amber-300 rounded"
+                  >
+                    Mark Review Due
+                  </button>
+                )}
+                {can('qm', 'approve') && ['EFFECTIVE', 'REVIEW_DUE'].includes(liveSop.status) && (
+                  <button
+                    type="button"
+                    onClick={() => { setLifecycleTarget({ sop: liveSop, status: 'WITHDRAWN' }); setLifecycleReason(''); }}
+                    className="px-2.5 py-1 text-[11px] font-semibold border border-rose-500 text-rose-600 rounded"
+                  >
+                    Withdraw SOP
+                  </button>
+                )}
+              </div>
+
+              {/* Inline Draft Authored Content Editor */}
+              {editingDraftSopId === liveSop.id && (
+                <div className="border border-[#0A6ED1]/40 rounded p-3 space-y-2 bg-sky-50/30 dark:bg-sky-950/20">
+                  <div className="font-bold text-[11px]">Edit Authored SOP Draft Content</div>
+                  <textarea rows={2} placeholder="Purpose" value={editDraftContent.purpose || ''} onChange={(e) => setEditDraftContent({ ...editDraftContent, purpose: e.target.value })} className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+                  <textarea rows={2} placeholder="Scope" value={editDraftContent.scope || ''} onChange={(e) => setEditDraftContent({ ...editDraftContent, scope: e.target.value })} className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+                  <textarea rows={3} placeholder="Procedure" value={editDraftContent.procedure || ''} onChange={(e) => setEditDraftContent({ ...editDraftContent, procedure: e.target.value })} className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setEditingDraftSopId(null)} className="px-2.5 py-1 border border-slate-300 rounded">Cancel</button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await updateSopDraftContent({ sopId: liveSop.id, authoredContent: editDraftContent });
+                        setEditingDraftSopId(null);
+                      }}
+                      className="px-3 py-1 bg-[#0A6ED1] text-white font-semibold rounded"
+                    >
+                      Save Draft Content
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Action Controls */}
-              {liveSop.workflowStage !== 'FINAL_QA_APPROVED' && (can('qm', 'edit') || can('qm', 'approve')) && (
+              {liveSop.workflowStage !== 'FINAL_QA_APPROVED' && !['SUPERSEDED', 'WITHDRAWN', 'OBSOLETE'].includes(liveSop.status) && (can('qm', 'edit') || can('qm', 'approve')) && (
                 <div className="space-y-2 border border-slate-200 dark:border-slate-800 rounded p-3 bg-slate-50/50 dark:bg-slate-950/40">
                   <label className="block font-semibold">Reviewer / Approver Remarks</label>
                   <input value={sopApprovalRemarks} onChange={(e) => setSopApprovalRemarks(e.target.value)} placeholder="Enter verification remarks..." className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
@@ -1512,6 +1753,218 @@ export const SapQmView: React.FC = () => {
           onClose={() => setFullWindowSop(null)}
         />
       )}
+
+      {/* Modal: Revise SOP (creates new DRAFT version while keeping current EFFECTIVE revision active) */}
+      {reviseTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md w-full max-w-md p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2.5">
+              <h3 className="text-sm font-bold">Revise SOP — {reviseTarget.sopNumber} (v{reviseTarget.version})</h3>
+              <button type="button" onClick={() => setReviseTarget(null)} className="text-slate-400"><X className="w-4 h-4" /></button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Creates a new DRAFT revision. Current v{reviseTarget.version} remains EFFECTIVE until QA gives final approval to the new version.
+            </p>
+            <div>
+              <label className="block font-semibold mb-1">New Version *</label>
+              <input value={reviseForm.newVersion} onChange={(e) => setReviseForm({ ...reviseForm, newVersion: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono" />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Linked Change Control (optional)</label>
+              <select value={reviseForm.changeControlId} onChange={(e) => setReviseForm({ ...reviseForm, changeControlId: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950">
+                <option value="">None</option>
+                {changeControls.map((cc) => <option key={cc.id} value={cc.id}>{cc.ccfNumber} — {cc.title}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Revision Reason *</label>
+              <textarea rows={2} value={reviseForm.reason} onChange={(e) => setReviseForm({ ...reviseForm, reason: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Retraining Impact Note</label>
+              <input value={reviseForm.retrainingImpactNote} onChange={(e) => setReviseForm({ ...reviseForm, retrainingImpactNote: e.target.value })} placeholder="e.g. Retrain Production & QC operators within 14 days" className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setReviseTarget(null)} className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded">Cancel</button>
+              <button
+                type="button"
+                disabled={!reviseForm.newVersion.trim() || !reviseForm.reason.trim()}
+                onClick={async () => {
+                  const res = await reviseSop({
+                    sopId: reviseTarget.id,
+                    newVersion: reviseForm.newVersion.trim(),
+                    reason: reviseForm.reason.trim(),
+                    changeControlId: reviseForm.changeControlId || undefined,
+                    retrainingImpactNote: reviseForm.retrainingImpactNote.trim() || undefined,
+                  });
+                  if (res) {
+                    setReviseTarget(null);
+                    setSopWorkflowTarget(res);
+                  }
+                }}
+                className="px-3.5 py-1.5 font-semibold bg-[#0A6ED1] text-white rounded disabled:opacity-50"
+              >
+                Create Draft Revision
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Mark Review Due / Withdraw SOP */}
+      {lifecycleTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md w-full max-w-md p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2.5">
+              <h3 className="text-sm font-bold">
+                {lifecycleTarget.status === 'WITHDRAWN' ? 'Withdraw Controlled SOP' : 'Mark SOP Review Due'} — {lifecycleTarget.sop.sopNumber}
+              </h3>
+              <button type="button" onClick={() => setLifecycleTarget(null)} className="text-slate-400"><X className="w-4 h-4" /></button>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Mandatory Justification / Reason *</label>
+              <textarea rows={3} value={lifecycleReason} onChange={(e) => setLifecycleReason(e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setLifecycleTarget(null)} className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded">Cancel</button>
+              <button
+                type="button"
+                disabled={!lifecycleReason.trim()}
+                onClick={async () => {
+                  const res = await transitionSopLifecycle({
+                    sopId: lifecycleTarget.sop.id,
+                    status: lifecycleTarget.status,
+                    reason: lifecycleReason.trim(),
+                  });
+                  if (res) setLifecycleTarget(null);
+                }}
+                className={`px-3.5 py-1.5 font-semibold text-white rounded disabled:opacity-50 ${lifecycleTarget.status === 'WITHDRAWN' ? 'bg-rose-600' : 'bg-amber-600'}`}
+              >
+                Confirm {lifecycleTarget.status === 'WITHDRAWN' ? 'Withdrawal' : 'Review Due'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Change Control End-to-End Lifecycle Manager */}
+      {ccfWorkflowTarget && (() => {
+        const liveCcf = changeControls.find((c) => c.id === ccfWorkflowTarget.id) ?? ccfWorkflowTarget;
+        const nextStageMap: Record<string, ChangeControlRecord['status'] | null> = {
+          PROPOSED: 'CFT_ASSIGNED',
+          CFT_ASSIGNED: 'IMPACT_ASSESSED',
+          IMPACT_ASSESSED: 'QA_APPROVED',
+          QA_APPROVED: 'IMPLEMENTED',
+          IMPLEMENTED: 'EFFECTIVENESS_VERIFIED',
+          EFFECTIVENESS_VERIFIED: 'CLOSED',
+        };
+        const nextStatus = nextStageMap[liveCcf.status] ?? null;
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-3 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2.5">
+                <div>
+                  <div className="font-mono font-bold text-[#0A6ED1]">{liveCcf.ccfNumber}</div>
+                  <h3 className="text-sm font-bold">{liveCcf.title}</h3>
+                  <div className="text-[11px] text-slate-500">Current Stage: <strong>{liveCcf.status.replace(/_/g, ' ')}</strong></div>
+                </div>
+                <button type="button" onClick={() => setCcfWorkflowTarget(null)} className="text-slate-400"><X className="w-4 h-4" /></button>
+              </div>
+              {ccfActionError && (
+                <div className="p-2 text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/40 border border-rose-300 text-rose-700 rounded">
+                  {ccfActionError}
+                </div>
+              )}
+              {liveCcf.status === 'PROPOSED' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div><label className="block font-semibold mb-1">CFT Reviewer *</label><input value={ccfStepForm.cftMemberName} onChange={(e) => setCcfStepForm({ ...ccfStepForm, cftMemberName: e.target.value })} placeholder="Name" className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                  <div>
+                    <label className="block font-semibold mb-1">Department</label>
+                    <select value={ccfStepForm.cftMemberDept} onChange={(e) => setCcfStepForm({ ...ccfStepForm, cftMemberDept: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950">
+                      {DEPARTMENTS.map((d) => <option key={d} value={d}>{d}</option>)}
+                    </select>
+                  </div>
+                  <div><label className="block font-semibold mb-1">Role</label><input value={ccfStepForm.cftMemberRole} onChange={(e) => setCcfStepForm({ ...ccfStepForm, cftMemberRole: e.target.value })} className="w-full px-2 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" /></div>
+                </div>
+              )}
+              {(liveCcf.status === 'CFT_ASSIGNED' || liveCcf.status === 'IMPACT_ASSESSED') && (
+                <div>
+                  <label className="block font-semibold mb-1">Formal Impact Assessment *</label>
+                  <textarea rows={3} value={ccfStepForm.impactAssessment} onChange={(e) => setCcfStepForm({ ...ccfStepForm, impactAssessment: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+                </div>
+              )}
+              {liveCcf.status === 'QA_APPROVED' && (
+                <div className="space-y-2">
+                  <div>
+                    <label className="block font-semibold mb-1">Implementation Summary *</label>
+                    <textarea rows={2} value={ccfStepForm.implementationSummary} onChange={(e) => setCcfStepForm({ ...ccfStepForm, implementationSummary: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Link Controlled SOP (optional)</label>
+                    <select value={ccfStepForm.linkedSopId} onChange={(e) => setCcfStepForm({ ...ccfStepForm, linkedSopId: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950">
+                      <option value="">None</option>
+                      {sops.map((s) => <option key={s.id} value={s.id}>{s.sopNumber} v{s.version} — {s.title}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Linked Training Numbers (comma-separated, optional)</label>
+                    <input value={ccfStepForm.linkedTrainingNos} onChange={(e) => setCcfStepForm({ ...ccfStepForm, linkedTrainingNos: e.target.value })} placeholder="TRN-2026-001, TRN-2026-002" className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono" />
+                  </div>
+                </div>
+              )}
+              {liveCcf.status === 'IMPLEMENTED' && (
+                <div>
+                  <label className="block font-semibold mb-1">Effectiveness Verification *</label>
+                  <textarea rows={3} value={ccfStepForm.effectivenessVerification} onChange={(e) => setCcfStepForm({ ...ccfStepForm, effectivenessVerification: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950" />
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setCcfWorkflowTarget(null)} className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded">Cancel</button>
+                {canApprove && ['PROPOSED', 'CFT_ASSIGNED', 'IMPACT_ASSESSED'].includes(liveCcf.status) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await advanceChangeControl({ ccfId: liveCcf.id, nextStatus: 'REJECTED' });
+                      if (res) setCcfWorkflowTarget(null);
+                    }}
+                    className="px-3 py-1.5 border border-rose-500 text-rose-600 font-semibold rounded"
+                  >
+                    Reject
+                  </button>
+                )}
+                {nextStatus && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setCcfActionError('');
+                      const res = await advanceChangeControl({
+                        ccfId: liveCcf.id,
+                        nextStatus,
+                        cftMembers:
+                          nextStatus === 'CFT_ASSIGNED' && ccfStepForm.cftMemberName.trim()
+                            ? [{ name: ccfStepForm.cftMemberName.trim(), department: ccfStepForm.cftMemberDept, role: ccfStepForm.cftMemberRole }]
+                            : undefined,
+                        impactAssessment: ccfStepForm.impactAssessment.trim() || undefined,
+                        implementationSummary: ccfStepForm.implementationSummary.trim() || undefined,
+                        linkedSopId: ccfStepForm.linkedSopId || undefined,
+                        linkedTrainingNos: ccfStepForm.linkedTrainingNos
+                          ? ccfStepForm.linkedTrainingNos.split(',').map((t) => t.trim()).filter(Boolean)
+                          : undefined,
+                        effectivenessVerification: ccfStepForm.effectivenessVerification.trim() || undefined,
+                      });
+                      if (res) setCcfWorkflowTarget(null);
+                      else setCcfActionError('Transition rejected. Ensure required fields and QA Maker-Checker privileges are satisfied.');
+                    }}
+                    className="px-3.5 py-1.5 font-semibold bg-[#0A6ED1] text-white rounded"
+                  >
+                    Advance to {nextStatus.replace(/_/g, ' ')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

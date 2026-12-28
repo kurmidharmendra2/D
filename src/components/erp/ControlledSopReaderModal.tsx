@@ -81,19 +81,32 @@ export const ControlledSopReaderModal: React.FC<{
     [sops, target.sopId, target.sopRef]
   );
 
-  // Build document tab list: Main SOP + attached Annexures + linked uploaded documents + official SOP record fallback
+  const hasValidAuthoredContent = Boolean(
+    matchedSop?.authoredContent?.purpose?.trim() &&
+      matchedSop?.authoredContent?.scope?.trim() &&
+      matchedSop?.authoredContent?.procedure?.trim()
+  );
+
+  // Build document tab list strictly from REAL uploaded files or genuinely authored ERP SOP content (NO fabricated fallback text!)
   const docTabs = useMemo<ReaderDocTab[]>(() => {
     const list: ReaderDocTab[] = [];
     const seenDocIds = new Set<string>();
     if (matchedSop?.sopDocxId) {
       list.push({
         key: 'MAIN_SOP',
-        label: `Main SOP (${matchedSop.sopNumber})`,
+        label: `Main SOP (${matchedSop.sopNumber} v${matchedSop.version})`,
         docId: matchedSop.sopDocxId,
         fileName: matchedSop.sopDocxName,
         isAnnexure: false,
       });
       seenDocIds.add(matchedSop.sopDocxId);
+    } else if (hasValidAuthoredContent && matchedSop) {
+      list.push({
+        key: 'AUTHORED_SOP',
+        label: `Authored SOP (${matchedSop.sopNumber} v${matchedSop.version})`,
+        fileName: `${matchedSop.sopNumber}_v${matchedSop.version}_Authored`,
+        isAnnexure: false,
+      });
     }
     for (const ax of matchedSop?.annexures ?? []) {
       if (ax.docId && !seenDocIds.has(ax.docId)) {
@@ -107,18 +120,19 @@ export const ControlledSopReaderModal: React.FC<{
         seenDocIds.add(ax.docId);
       }
     }
-    // Also discover official files attached via DocumentAttachmentsButton to the SOP or Training record
+    // Discover official files attached via DocumentAttachmentsButton matching this exact SOP number
     const refs = new Set(
-      [matchedSop?.sopNumber, target.sopRef, target.trainingNo]
+      [matchedSop?.sopNumber, target.sopRef]
         .filter((r): r is string => Boolean(r && r.trim()))
         .map((r) => r.trim().toUpperCase())
     );
     for (const d of documents ?? []) {
-      if (seenDocIds.has(d.id)) continue;
+      if (seenDocIds.has(d.id) || d.status !== 'ACTIVE') continue;
+      if (d.organisation_id !== (activeOrganisation?.organisation_id ?? target.organisation_id)) continue;
       if (refs.has(String(d.recordRef || '').trim().toUpperCase())) {
         list.push({
           key: `DOC_${d.id}`,
-          label: d.fileName || `Document ${d.version || ''}`,
+          label: d.fileName || `Document v${d.version}`,
           docId: d.id,
           fileName: d.fileName,
           isAnnexure: true,
@@ -126,18 +140,8 @@ export const ControlledSopReaderModal: React.FC<{
         seenDocIds.add(d.id);
       }
     }
-    // If no binary file (.docx/.pdf) has been uploaded yet, render the official ERP Controlled SOP Record inline
-    if (list.length === 0) {
-      const refCode = matchedSop?.sopNumber || target.sopRef || target.trainingNo;
-      list.push({
-        key: 'CONTROLLED_SOP_RECORD',
-        label: `Controlled Copy (${refCode})`,
-        fileName: `${refCode}_Controlled_Record.txt`,
-        isAnnexure: false,
-      });
-    }
     return list;
-  }, [matchedSop, documents, target.sopRef, target.trainingNo]);
+  }, [matchedSop, hasValidAuthoredContent, documents, target.sopRef, target.organisation_id, activeOrganisation?.organisation_id]);
 
   const minReadingSeconds =
     matchedSop?.minReadingSeconds ??
@@ -154,6 +158,7 @@ export const ControlledSopReaderModal: React.FC<{
   const [readElapsedSec, setReadElapsedSec] = useState(0);
   const [tabHidden, setTabHidden] = useState(false);
   const [zoomPct, setZoomPct] = useState(100);
+  const [searchQuery, setSearchQuery] = useState('');
   const [ackMsg, setAckMsg] = useState('');
 
   // Per-document loaded content & scroll/page tracking
@@ -162,8 +167,20 @@ export const ControlledSopReaderModal: React.FC<{
       string,
       {
         loading: boolean;
-        kind?: 'PDF' | 'DOCX_TEXT' | 'TEXT' | 'UNSUPPORTED';
+        kind?: 'PDF' | 'DOCX_HTML' | 'DOCX_TEXT' | 'TEXT' | 'AUTHORED' | 'UNSUPPORTED';
         pages: string[];
+        htmlContent?: string;
+        sha256Checksum?: string;
+        revisionMeta?: {
+          sopNumber: string;
+          sopVersion: string;
+          sopStatus: string;
+          effectiveDate: string;
+          controlledCopyNo: string;
+          isEffectiveRevision: boolean;
+          isSuperseded: boolean;
+          isWithdrawn: boolean;
+        } | null;
         pdfUrl?: string | null;
         error?: string;
       }
@@ -228,7 +245,7 @@ export const ControlledSopReaderModal: React.FC<{
     return () => window.clearInterval(timer);
   }, [isSuperAdminBypass, phase, tabHidden, docTabs.length, target.retrainingLocked]);
 
-  // Load controlled uploaded content for active tab
+  // Load controlled uploaded content or real authored content for active tab
   const activeTab = docTabs.find((d) => d.key === activeDocKey) ?? docTabs[0];
 
   useEffect(() => {
@@ -236,45 +253,61 @@ export const ControlledSopReaderModal: React.FC<{
     if (requestedDocKeysRef.current.has(activeTab.key)) return;
     requestedDocKeysRef.current.add(activeTab.key);
 
-    // Inline Controlled SOP Record view (when no binary .docx / PDF has been uploaded yet)
-    if (!activeTab.docId) {
-      const refCode = matchedSop?.sopNumber || target.sopRef || target.trainingNo;
-      const orgName = activeOrganisation?.name ?? 'Dharmendra ERP';
-      const lines = [
-        `OFFICIAL CONTROLLED COPY — ${orgName}`,
-        `Document No.: ${refCode}   |   Revision: v${matchedSop?.version ?? target.sopVersion ?? '1.0'}`,
-        `Title: ${matchedSop?.title ?? target.topicTitle}`,
-        `Department: ${matchedSop?.department ?? target.department}   |   Category: ${matchedSop?.docCategory ?? target.category}`,
-        `Status: ${(matchedSop?.status ?? 'EFFECTIVE').replace(/_/g, ' ')}   |   Controlled Copy No.: ${matchedSop?.controlledCopyNo ?? 'MASTER'}`,
-        `Effective Date: ${matchedSop?.effectiveDate ?? target.scheduledDate}   |   Next Review Date: ${matchedSop?.nextReviewDate ?? target.dueDate}`,
-        `Training Assignment: ${target.trainingNo}   |   Trainee: ${target.empName} (${target.empCode})`,
+    // Genuine Authored SOP content entered inside ERP structured editor (NEVER fabricated boilerplate)
+    if (!activeTab.docId && activeTab.key === 'AUTHORED_SOP' && matchedSop?.authoredContent) {
+      const ac = matchedSop.authoredContent;
+      const sections: string[] = [
+        `DOCUMENT NO.: ${matchedSop.sopNumber}   |   REVISION: v${matchedSop.version}   |   STATUS: ${matchedSop.status}`,
+        `TITLE: ${matchedSop.title}`,
+        `DEPARTMENT: ${matchedSop.department}   |   EFFECTIVE DATE: ${matchedSop.effectiveDate || 'Pending'}   |   CONTROLLED COPY: ${matchedSop.controlledCopyNo || 'MASTER'}`,
         ``,
-        `1. PURPOSE & SCOPE`,
-        `This Standard Operating Procedure governs ${matchedSop?.title ?? target.topicTitle} for the ${matchedSop?.department ?? target.department} department in compliance with ALCOA+ data integrity and cGMP/QMS controls.`,
+        `1. PURPOSE`,
+        ac.purpose || '',
         ``,
-        `2. APPROVAL & AUTHORIZATION CHAIN`,
-        `• Prepared By: ${matchedSop?.preparedByName ?? 'Document Author'}${matchedSop?.preparedAt ? ` (${new Date(matchedSop.preparedAt).toLocaleDateString()})` : ''}`,
-        `• Dept. Technical Check: ${matchedSop?.deptTechCheckedByName ?? 'Pending / Verified'}`,
-        `• Dept. Head (HOD): ${matchedSop?.deptHeadApprovedByName ?? 'Pending / Verified'}`,
-        `• QA Review: ${matchedSop?.qaReviewedByName ?? 'Pending / Verified'}`,
-        `• Final QA Approval: ${matchedSop?.qaFinalApprovedByName ?? target.trainerName ?? 'QA Head'}`,
+        `2. SCOPE`,
+        ac.scope || '',
+        ...(ac.responsibilities ? [``, `3. RESPONSIBILITIES`, ac.responsibilities] : []),
+        ...(ac.precautions ? [``, `4. PRECAUTIONS / SAFETY`, ac.precautions] : []),
+        ...(ac.materialsEquipment ? [``, `5. MATERIALS & EQUIPMENT`, ac.materialsEquipment] : []),
         ``,
-        `3. OPERATIONAL RESPONSIBILITIES`,
-        `All assigned personnel must read this controlled procedure in full, verify current revision status prior to execution, adhere strictly to equipment calibration/cleaning prerequisites, and complete training acknowledgment before independent task execution.`,
-        ``,
-        `4. ATTACHED FILE NOTICE`,
-        `No separate .docx or PDF file is currently uploaded for ${refCode}. Once QA/HR uploads the official .docx or PDF inside DMS / SOP Setup, it will appear automatically in this controlled reader window.`,
+        `6. PROCEDURE`,
+        ac.procedure || '',
+        ...(ac.references ? [``, `7. REFERENCES`, ac.references] : []),
+        ...(ac.annexuresSummary ? [``, `8. ANNEXURES`, ac.annexuresSummary] : []),
+        ...(ac.revisionHistory ? [``, `9. REVISION HISTORY`, ac.revisionHistory] : []),
       ];
       setDocCache((prev) => ({
         ...prev,
         [activeTab.key]: {
           loading: false,
-          kind: 'TEXT',
-          pages: [lines.join('\n')],
+          kind: 'AUTHORED',
+          pages: [sections.join('\n')],
+          revisionMeta: {
+            sopNumber: matchedSop.sopNumber,
+            sopVersion: matchedSop.version,
+            sopStatus: matchedSop.status,
+            effectiveDate: matchedSop.effectiveDate,
+            controlledCopyNo: matchedSop.controlledCopyNo || 'MASTER',
+            isEffectiveRevision: matchedSop.status === 'EFFECTIVE',
+            isSuperseded: matchedSop.status === 'SUPERSEDED' || matchedSop.status === 'OBSOLETE',
+            isWithdrawn: matchedSop.status === 'WITHDRAWN',
+          },
         },
       }));
       setPageIndexByDoc((prev) => ({ ...prev, [activeTab.key]: 0 }));
       setViewedPagesByDoc((prev) => ({ ...prev, [activeTab.key]: new Set([0]) }));
+      return;
+    }
+
+    if (!activeTab.docId) {
+      setDocCache((prev) => ({
+        ...prev,
+        [activeTab.key]: {
+          loading: false,
+          pages: [],
+          error: 'No valid uploaded document or authored SOP content found.',
+        },
+      }));
       return;
     }
 
@@ -305,7 +338,7 @@ export const ControlledSopReaderModal: React.FC<{
             [tabKey]: {
               loading: false,
               pages: [],
-              error: 'Could not stream inline PDF preview. Verify the uploaded file exists and try again.',
+              error: 'Could not stream inline PDF preview. File may be missing, corrupt, or failed integrity checksum verification.',
             },
           }));
           return;
@@ -318,18 +351,49 @@ export const ControlledSopReaderModal: React.FC<{
             kind: 'PDF',
             pages: ['PDF Inline View'],
             pdfUrl: blobUrl,
+            sha256Checksum: res.sha256Checksum,
+            revisionMeta: res.revisionMeta,
           },
         }));
         setViewedPagesByDoc((prev) => ({ ...prev, [tabKey]: new Set([0]) }));
         return;
       }
-      const pages = res.pages && res.pages.length > 0 ? res.pages : ['(Empty document)'];
+      if (res.kind === 'DOCX_HTML' && res.htmlContent) {
+        setDocCache((prev) => ({
+          ...prev,
+          [tabKey]: {
+            loading: false,
+            kind: 'DOCX_HTML',
+            htmlContent: res.htmlContent,
+            sha256Checksum: res.sha256Checksum,
+            revisionMeta: res.revisionMeta,
+            pages: res.pages && res.pages.length > 0 ? res.pages : ['DOCX Document'],
+          },
+        }));
+        setPageIndexByDoc((prev) => ({ ...prev, [tabKey]: 0 }));
+        setViewedPagesByDoc((prev) => ({ ...prev, [tabKey]: new Set([0]) }));
+        return;
+      }
+      const pages = res.pages && res.pages.length > 0 ? res.pages : [];
+      if (pages.length === 0) {
+        setDocCache((prev) => ({
+          ...prev,
+          [tabKey]: {
+            loading: false,
+            pages: [],
+            error: 'Uploaded document is empty or unreadable. Completion blocked.',
+          },
+        }));
+        return;
+      }
       setDocCache((prev) => ({
         ...prev,
         [tabKey]: {
           loading: false,
           kind: res.kind,
           pages,
+          sha256Checksum: res.sha256Checksum,
+          revisionMeta: res.revisionMeta,
         },
       }));
       setPageIndexByDoc((prev) => ({ ...prev, [tabKey]: 0 }));
@@ -337,24 +401,25 @@ export const ControlledSopReaderModal: React.FC<{
     })();
   }, [
     activeTab,
-    activeOrganisation?.name,
     matchedSop,
-    target,
     fetchControlledReaderContent,
     fetchControlledPdfBlobUrl,
   ]);
 
   // Compute aggregate reading progress across Main SOP + all Annexures
-  const { totalPagesAllDocs, viewedPagesAllDocs, allDocumentsFullyViewed } = useMemo(() => {
+  const { totalPagesAllDocs, viewedPagesAllDocs, allDocumentsFullyViewed, hasAnyDocumentError } = useMemo(() => {
     if (docTabs.length === 0) {
-      return { totalPagesAllDocs: 0, viewedPagesAllDocs: 0, allDocumentsFullyViewed: false };
+      return { totalPagesAllDocs: 0, viewedPagesAllDocs: 0, allDocumentsFullyViewed: false, hasAnyDocumentError: true };
     }
     let total = 0;
     let viewed = 0;
     let everyDocDone = true;
+    let anyErr = false;
     for (const tab of docTabs) {
       const entry = docCache[tab.key];
-      const count = entry && !entry.loading && !entry.error ? Math.max(1, entry.pages.length) : 1;
+      if (entry?.error) anyErr = true;
+      const isSingleScrollView = entry?.kind === 'DOCX_HTML' || entry?.kind === 'PDF';
+      const count = isSingleScrollView ? 1 : entry && !entry.loading && !entry.error ? Math.max(1, entry.pages.length) : 1;
       const seenSet = viewedPagesByDoc[tab.key] ?? new Set<number>();
       total += count;
       viewed += Math.min(count, seenSet.size);
@@ -367,6 +432,7 @@ export const ControlledSopReaderModal: React.FC<{
       totalPagesAllDocs: total,
       viewedPagesAllDocs: viewed,
       allDocumentsFullyViewed: everyDocDone,
+      hasAnyDocumentError: anyErr,
     };
   }, [docTabs, docCache, viewedPagesByDoc, scrollCompleteByDoc]);
 
@@ -386,22 +452,23 @@ export const ControlledSopReaderModal: React.FC<{
     [sopQuestions, matchedSop]
   );
 
-  const canStartAssessment = isSuperAdminBypass
-    ? docTabs.length > 0 && mappedRawQuestions.length > 0
-    : !target.retrainingLocked &&
-      docTabs.length > 0 &&
-      timerDone &&
-      allDocumentsFullyViewed &&
-      mappedRawQuestions.length > 0;
+  // Never allow completion or assessment when document is missing, errored, corrupt, or unsupported
+  const canStartAssessment =
+    !hasAnyDocumentError &&
+    docTabs.length > 0 &&
+    allDocumentsFullyViewed &&
+    mappedRawQuestions.length > 0 &&
+    (isSuperAdminBypass || (!target.retrainingLocked && timerDone));
 
-  const canAcknowledgeComplete = isSuperAdminBypass
-    ? true
-    : !target.retrainingLocked && timerDone && allDocumentsFullyViewed;
+  const canAcknowledgeComplete =
+    !hasAnyDocumentError &&
+    docTabs.length > 0 &&
+    (isSuperAdminBypass ? true : !target.retrainingLocked && timerDone && allDocumentsFullyViewed);
 
   const handleAcknowledgeComplete = () => {
     if (!canAcknowledgeComplete) return;
     if (target.id.startsWith('sop_preview_')) {
-      setAckMsg('SOP acknowledged.');
+      setAckMsg('SOP read acknowledgement verified.');
       onClose();
       return;
     }
@@ -409,7 +476,7 @@ export const ControlledSopReaderModal: React.FC<{
       handleStartAssessment();
       return;
     }
-    completeTrainingRecord({
+    void completeTrainingRecord({
       trainingId: target.id,
       assessmentScore: 100,
       loggedReadSeconds: readElapsedSec,
@@ -417,8 +484,8 @@ export const ControlledSopReaderModal: React.FC<{
       sopAcknowledgedAt: new Date().toISOString(),
       digitalSignatureBy: activeUser?.name || target.empName,
       remarks: isSuperAdminBypass
-        ? 'Super Admin instant SOP bypass acknowledgment.'
-        : 'Controlled reading completed and acknowledged.',
+        ? `Super Admin instant read bypass for ${matchedSop?.sopNumber || target.sopRef} v${matchedSop?.version || target.sopVersion || '1.0'}.`
+        : `Controlled reading completed & acknowledged for revision v${matchedSop?.version || target.sopVersion || '1.0'}.`,
     });
     onClose();
   };
@@ -687,27 +754,80 @@ export const ControlledSopReaderModal: React.FC<{
               </div>
             )}
 
+            {/* Controlled Document Metadata, Revision Validity & Search Bar */}
+            {activeEntry && !activeEntry.loading && !activeEntry.error && (
+              <div className="px-5 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono shrink-0">
+                <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
+                  <span>Doc: <strong>{activeEntry.revisionMeta?.sopNumber ?? matchedSop?.sopNumber ?? target.sopRef ?? '—'}</strong></span>
+                  <span>Rev: <strong>v{activeEntry.revisionMeta?.sopVersion ?? matchedSop?.version ?? target.sopVersion ?? '—'}</strong></span>
+                  <span>Copy: <strong>{activeEntry.revisionMeta?.controlledCopyNo ?? matchedSop?.controlledCopyNo ?? 'MASTER'}</strong></span>
+                  <span>Eff: <strong>{activeEntry.revisionMeta?.effectiveDate ?? matchedSop?.effectiveDate ?? '—'}</strong></span>
+                  {activeEntry.sha256Checksum && (
+                    <span title={`Full SHA-256: ${activeEntry.sha256Checksum}`}>
+                      SHA-256: <strong className="text-emerald-700 dark:text-emerald-400">{activeEntry.sha256Checksum.slice(0, 14)}…</strong>
+                    </span>
+                  )}
+                </div>
+                {(activeEntry.kind === 'DOCX_HTML' || activeEntry.kind === 'AUTHORED' || activeEntry.kind === 'TEXT' || activeEntry.kind === 'DOCX_TEXT') && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search in document..."
+                      className="px-2 py-0.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 font-sans text-[11px] w-40"
+                    />
+                    {searchQuery.trim() && (
+                      <span className="text-[#0A6ED1] font-semibold">
+                        {(() => {
+                          const haystack = (activeEntry.pages || []).join('\n').toLowerCase();
+                          const needle = searchQuery.trim().toLowerCase();
+                          let count = 0;
+                          let pos = 0;
+                          while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+                            count += 1;
+                            pos += needle.length;
+                          }
+                          return `${count} match${count === 1 ? '' : 'es'}`;
+                        })()}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Non-Effective / Superseded / Withdrawn Revision Warning */}
+            {matchedSop && matchedSop.status !== 'EFFECTIVE' && (
+              <div className="mx-5 mt-2 p-2 rounded border border-amber-400 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-[11px] font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  Revision Status: <strong>{matchedSop.status}</strong> — This is NOT an active effective revision for new training assignments. Historical view only.
+                </span>
+              </div>
+            )}
+
             {/* Controlled Document Viewport */}
             <div className="flex-1 overflow-hidden flex flex-col px-5 py-3">
               {docTabs.length === 0 ? (
-                <div className="p-8 border border-dashed border-amber-300 dark:border-amber-800 rounded text-center text-amber-800 dark:text-amber-200 space-y-1">
-                  <ShieldAlert className="w-6 h-6 mx-auto" />
-                  <div className="font-bold">No Official Uploaded SOP / Annexure Document Found</div>
-                  <div className="text-[11px]">
-                    Controlled Reading Mode displays only official documents uploaded by QA/HR/Admin for {target.sopRef || 'this assignment'}.
+                <div className="p-8 border border-dashed border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20 rounded text-center text-rose-800 dark:text-rose-200 space-y-1.5">
+                  <ShieldAlert className="w-6 h-6 mx-auto text-rose-600" />
+                  <div className="font-bold">Controlled Document Unavailable — Completion Blocked</div>
+                  <div className="text-[11px] max-w-xl mx-auto">
+                    No official uploaded PDF/DOCX file or authored procedure content exists for {target.sopRef || 'this assignment'}. Controlled Reading Mode will not generate substitute text. Please upload the official file or complete the SOP editor in EDMS / SAP QM.
                   </div>
                 </div>
               ) : activeEntry?.loading ? (
-                <div className="py-12 text-center text-slate-500">Loading controlled document...</div>
+                <div className="py-12 text-center text-slate-500">Loading &amp; verifying checksum of controlled document...</div>
               ) : activeEntry?.error ? (
-                <div className="p-4 border border-rose-300 dark:border-rose-800 rounded text-rose-700 dark:text-rose-300">
-                  {activeEntry.error}
+                <div className="p-5 border border-rose-400 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 rounded text-rose-800 dark:text-rose-200 space-y-1">
+                  <div className="font-bold flex items-center gap-2"><ShieldAlert className="w-4 h-4" /> Document Render / Integrity Error — Completion Blocked</div>
+                  <div className="text-[11px]">{activeEntry.error}</div>
                 </div>
               ) : activeEntry?.kind === 'PDF' && activeEntry.pdfUrl ? (
                 <div className="flex-1 flex flex-col space-y-2 min-h-[340px]">
                   <iframe
                     title={activeTab?.label || 'Controlled PDF'}
-                    src={`${activeEntry.pdfUrl}#toolbar=0&navpanes=0&scrollbar=1`}
+                    src={`${activeEntry.pdfUrl}#toolbar=0&navpanes=0&scrollbar=1&zoom=${zoomPct}`}
                     className="w-full flex-1 min-h-[320px] border border-slate-200 dark:border-slate-700 rounded bg-slate-100"
                   />
                   <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
@@ -719,8 +839,34 @@ export const ControlledSopReaderModal: React.FC<{
                         if (e.target.checked) markPageViewed(activeTab.key, 0, 1);
                       }}
                     />
-                    I confirm I have read this controlled PDF document in full ({activeTab.fileName}).
+                    I confirm I have read this controlled PDF document in full ({activeTab.fileName}, v{matchedSop?.version ?? target.sopVersion ?? '—'}).
                   </label>
+                </div>
+              ) : activeEntry?.kind === 'DOCX_HTML' && activeEntry.htmlContent ? (
+                <div
+                  key={`${activeTab.key}-html`}
+                  ref={contentScrollRef}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    const pct =
+                      el.scrollHeight <= el.clientHeight + 8
+                        ? 100
+                        : ((el.scrollTop + el.clientHeight) / el.scrollHeight) * 100;
+                    if (pct >= 96) {
+                      markPageViewed(activeTab.key, 0, 1);
+                      setScrollCompleteByDoc((prev) => ({ ...prev, [activeTab.key]: true }));
+                    }
+                  }}
+                  style={{ fontSize: `${Math.round((13 * zoomPct) / 100)}px` }}
+                  className="flex-1 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded p-6 bg-white dark:bg-slate-950/60 leading-relaxed select-none"
+                >
+                  <div className="text-[10px] font-mono uppercase text-slate-400 mb-3 border-b border-slate-200 dark:border-slate-800 pb-1">
+                    Controlled Word Preview · {activeTab.fileName} · Rev v{matchedSop?.version ?? target.sopVersion ?? '—'} · Sanitized Faithful HTML
+                  </div>
+                  <div
+                    className="space-y-3 [&_h1]:text-lg [&_h1]:font-bold [&_h1]:mt-4 [&_h2]:text-base [&_h2]:font-bold [&_h2]:mt-3 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:mt-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_table]:w-full [&_table]:border-collapse [&_table]:my-3 [&_th]:border [&_th]:border-slate-300 [&_th]:dark:border-slate-700 [&_th]:bg-slate-100 [&_th]:dark:bg-slate-800 [&_th]:p-2 [&_th]:text-left [&_td]:border [&_td]:border-slate-300 [&_td]:dark:border-slate-700 [&_td]:p-2 [&_img]:max-w-full [&_img]:h-auto [&_img]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-[#0A6ED1] [&_blockquote]:pl-3 [&_blockquote]:italic"
+                    dangerouslySetInnerHTML={{ __html: activeEntry.htmlContent }}
+                  />
                 </div>
               ) : (
                 <>

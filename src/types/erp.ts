@@ -1224,11 +1224,14 @@ export type SopWorkflowStage =
   | 'DEPT_HEAD_APPROVAL'
   | 'QA_REVIEW'
   | 'FINAL_QA_APPROVED'
+  | 'REVIEW_DUE'
+  | 'SUPERSEDED'
+  | 'WITHDRAWN'
   | 'REJECTED';
 
 export interface SopApprovalAuditEntry {
   stage: SopWorkflowStage | 'REVISION_INITIATED';
-  action: 'SUBMITTED' | 'APPROVED' | 'REJECTED';
+  action: 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'SUPERSEDED' | 'WITHDRAWN' | 'REVIEW_DUE';
   actorUserId: string;
   actorName: string;
   actorRole: string;
@@ -1242,7 +1245,22 @@ export interface SopAnnexureItem {
   title: string;
   docId?: string;
   fileName?: string;
+  checksum?: string;
   uploadedAt?: string;
+}
+
+export interface SopAuthoredContent {
+  purpose?: string;
+  scope?: string;
+  responsibilities?: string;
+  precautions?: string;
+  materialsEquipment?: string;
+  procedure?: string;
+  references?: string;
+  annexuresSummary?: string;
+  revisionHistory?: string;
+  lastEditedBy?: string;
+  lastEditedAt?: string;
 }
 
 export interface SopDocument {
@@ -1250,6 +1268,8 @@ export interface SopDocument {
   organisation_id: string;
   sopNumber: string;
   docCategory?: 'SOP' | 'STP' | 'BMR_TEMPLATE' | 'POLICY';
+  creationMode?: 'AUTHORED' | 'UPLOADED';
+  authoredContent?: SopAuthoredContent;
   title: string;
   department: string;
   version: string;
@@ -1257,10 +1277,26 @@ export interface SopDocument {
   nextReviewDate: string;
   trainingRequired?: boolean;
   controlledCopyNo?: string;
-  status: 'DRAFT' | 'IN_REVIEW' | 'EFFECTIVE' | 'UNDER_REVISION' | 'OBSOLETE' | 'REJECTED';
+  status:
+    | 'DRAFT'
+    | 'IN_REVIEW'
+    | 'EFFECTIVE'
+    | 'UNDER_REVISION'
+    | 'REVIEW_DUE'
+    | 'SUPERSEDED'
+    | 'WITHDRAWN'
+    | 'OBSOLETE'
+    | 'REJECTED';
   workflowStage?: SopWorkflowStage;
   sopDocxId?: string;
   sopDocxName?: string;
+  sopDocumentChecksum?: string;
+  supersedesSopId?: string;
+  supersededBySopId?: string;
+  linkedChangeControlId?: string;
+  linkedChangeControlNo?: string;
+  withdrawalReason?: string;
+  retrainingImpactNote?: string;
   annexures?: SopAnnexureItem[];
   allowTraineeDownload?: boolean;
   preparedByUserId?: string;
@@ -1480,6 +1516,16 @@ export interface CapaRecord {
   status: 'OPEN' | 'IMPLEMENTED' | 'VERIFIED_CLOSED';
 }
 
+export interface ChangeControlCftMember {
+  employeeId?: string;
+  empCode?: string;
+  name: string;
+  department: string;
+  role: string;
+  comment?: string;
+  reviewedAt?: string;
+}
+
 export interface ChangeControlRecord {
   id: string;
   organisation_id: string;
@@ -1490,9 +1536,32 @@ export interface ChangeControlRecord {
   requestedBy: string;
   createdByUserId?: string;
   createdByName?: string;
+  cftMembers?: ChangeControlCftMember[];
+  impactAssessment?: string;
+  impactAssessedBy?: string;
+  impactAssessedAt?: string;
+  linkedSopId?: string;
+  linkedSopNumber?: string;
+  linkedTrainingNos?: string[];
+  implementationSummary?: string;
+  implementedBy?: string;
+  implementedAt?: string;
+  effectivenessVerification?: string;
+  effectivenessVerifiedBy?: string;
+  effectivenessVerifiedAt?: string;
   qaApprovedBy?: string;
   qaApprovedAt?: string;
-  status: 'PROPOSED' | 'QA_APPROVED' | 'IMPLEMENTED' | 'REJECTED';
+  closedBy?: string;
+  closedAt?: string;
+  status:
+    | 'PROPOSED'
+    | 'CFT_ASSIGNED'
+    | 'IMPACT_ASSESSED'
+    | 'QA_APPROVED'
+    | 'IMPLEMENTED'
+    | 'EFFECTIVENESS_VERIFIED'
+    | 'CLOSED'
+    | 'REJECTED';
 }
 
 export interface MarketComplaintRecord {
@@ -1818,6 +1887,7 @@ export interface Employee {
   name: string;
   department: string;
   designation: string;
+  plantCode?: string;
   reportingManager: string;
   email: string;
   joiningDate: string;
@@ -2072,6 +2142,18 @@ export interface EmployeeTrainingRecord {
   retrainingLockReason?: string;
   lastMissedClauses?: string[];
   lastAttemptSummary?: TrainingAssessmentSummary;
+  employeeId?: string;
+  plantCode?: string;
+  designation?: string;
+  courseCode?: string;
+  sopDocumentId?: string;
+  sopChecksum?: string;
+  qualifiedAt?: string;
+  qualifiedByTrainerId?: string;
+  qualifiedByTrainerName?: string;
+  effectivenessNote?: string;
+  retrainingTriggeredBySopId?: string;
+  isHistoricalRevision?: boolean;
 }
 
 // ---------------- HR Letters & Certificates Repository ----------------
@@ -2131,6 +2213,8 @@ export interface DocumentAttachment {
   uploadedAt: string;
   remarks: string;
   status: 'ACTIVE' | 'REPLACED' | 'DELETED';
+  sha256Checksum?: string;
+  fileSignatureValid?: boolean;
 }
 
 export interface DocumentAuditEntry {

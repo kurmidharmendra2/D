@@ -1224,6 +1224,24 @@ interface ErpContextValue {
   }) => Promise<QcInspectionLot | null>;
   decideQcLot: (lotId: string, decision: 'RELEASED' | 'REJECTED') => void;
   createSop: (input: Omit<SopDocument, 'id' | 'organisation_id'>) => Promise<SopDocument | null>;
+  updateSopDraftContent: (input: {
+    sopId: string;
+    title?: string;
+    department?: string;
+    authoredContent: NonNullable<SopDocument['authoredContent']>;
+  }) => Promise<SopDocument | null>;
+  reviseSop: (input: {
+    sopId: string;
+    newVersion?: string;
+    reason: string;
+    changeControlId?: string;
+    retrainingImpactNote?: string;
+  }) => Promise<SopDocument | null>;
+  transitionSopLifecycle: (input: {
+    sopId: string;
+    status: 'REVIEW_DUE' | 'WITHDRAWN';
+    reason: string;
+  }) => Promise<SopDocument | null>;
   attachSopDocx: (input: {
     sopId: string;
     docId: string;
@@ -1265,6 +1283,16 @@ interface ErpContextValue {
   closeCapa: (capaId: string) => void;
   createChangeControl: (input: Omit<ChangeControlRecord, 'id' | 'organisation_id' | 'ccfNumber' | 'status'>) => void;
   approveChangeControl: (ccfId: string) => void;
+  advanceChangeControl: (input: {
+    ccfId: string;
+    nextStatus: ChangeControlRecord['status'];
+    cftMembers?: ChangeControlRecord['cftMembers'];
+    impactAssessment?: string;
+    implementationSummary?: string;
+    linkedSopId?: string;
+    linkedTrainingNos?: string[];
+    effectivenessVerification?: string;
+  }) => Promise<ChangeControlRecord | null>;
   createMarketComplaint: (input: Omit<MarketComplaintRecord, 'id' | 'organisation_id' | 'complaintNo' | 'status'>) => Promise<MarketComplaintRecord | null>;
   updateQmsRecord: (input: {
     entity: 'deviation' | 'complaint';
@@ -1428,7 +1456,19 @@ interface ErpContextValue {
   }) => void;
   clearDepartmentNoDues: (input: { exitId: string; departmentKey: ExitDepartmentKey; recoveryAmount: number; remarks: string }) => void;
   generateFnfSettlement: (input: { exitId: string; payableDays: number; leaveEncashmentDays: number }) => void;
-  createTrainingRecord: (input: Partial<EmployeeTrainingRecord>) => void;
+  createTrainingRecord: (input: Partial<EmployeeTrainingRecord> & { trainerEmployeeId?: string }) => Promise<EmployeeTrainingRecord | null>;
+  bulkAssignTraining: (input: {
+    employeeIds: string[];
+    category: EmployeeTrainingRecord['category'];
+    trainingType: EmployeeTrainingRecord['trainingType'];
+    sopId?: string;
+    topicTitle?: string;
+    trainerName?: string;
+    scheduledDate?: string;
+    dueDate?: string;
+    passScorePct?: number;
+    mandatory?: boolean;
+  }) => Promise<{ assignedCount: number; rejected: Array<{ employeeId: string; reason: string }> } | null>;
   completeTrainingRecord: (input: {
     trainingId: string;
     assessmentScore: number;
@@ -1440,8 +1480,9 @@ interface ErpContextValue {
     sopAcknowledgedAt?: string;
     digitalSignatureBy?: string;
     retrainingDueDate?: string;
+    trainerVerified?: boolean;
     remarks?: string;
-  }) => void;
+  }) => Promise<boolean>;
   saveSopAssessmentConfig: (input: {
     sopId: string;
     minReadingSeconds: number;
@@ -1482,10 +1523,23 @@ interface ErpContextValue {
   unlockTrainingRetraining: (trainingId: string) => Promise<boolean>;
   fetchControlledReaderContent: (docId: string) => Promise<{
     ok: boolean;
-    kind?: 'PDF' | 'DOCX_TEXT' | 'TEXT' | 'UNSUPPORTED';
+    kind?: 'PDF' | 'DOCX_HTML' | 'DOCX_TEXT' | 'TEXT' | 'UNSUPPORTED';
     fileName?: string;
     mimeType?: string;
     version?: string;
+    sha256Checksum?: string;
+    uploadedAt?: string;
+    htmlContent?: string;
+    revisionMeta?: {
+      sopNumber: string;
+      sopVersion: string;
+      sopStatus: string;
+      effectiveDate: string;
+      controlledCopyNo: string;
+      isEffectiveRevision: boolean;
+      isSuperseded: boolean;
+      isWithdrawn: boolean;
+    } | null;
     pages?: string[];
     error?: string;
   }>;
@@ -2791,7 +2845,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         body: JSON.stringify({
           orgId: activeOrgId,
           module: 'sop_docx',
-          docxOnly: true,
+          sopDocument: true,
           ...input,
         }),
       });
@@ -2799,7 +2853,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (activeUser) await loadWorkspaceAndRights(authToken, activeUser, activeOrgId);
       return res.document;
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Only valid .docx files are permitted.', 'error');
+      notify(err instanceof Error ? err.message : 'Only authorized PDF (.pdf) or Word (.docx) files are permitted.', 'error');
       return null;
     }
   };
@@ -3318,6 +3372,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loginLimsSample: async (input) => await runMutation<QcInspectionLot>('loginLimsSample', input),
         decideQcLot: (lotId, decision) => void runMutation('decideQcLot', { lotId, decision }),
         createSop: async (input) => await runMutation<SopDocument>('createSop', input),
+        updateSopDraftContent: async (input) => await runMutation<SopDocument>('updateSopDraftContent', input),
+        reviseSop: async (input) => await runMutation<SopDocument>('reviseSop', input),
+        transitionSopLifecycle: async (input) => await runMutation<SopDocument>('transitionSopLifecycle', input),
         attachSopDocx: async (input) => await runMutation<SopDocument>('attachSopDocx', input),
         advanceSopApproval: async (input) => await runMutation<SopDocument>('advanceSopApproval', input),
         toggleSopTraineeDownload: async (sopId, allowTraineeDownload) =>
@@ -3340,6 +3397,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closeCapa: (capaId) => void runMutation('closeCapa', { capaId }),
         createChangeControl: (input) => void runMutation('createChangeControl', input),
         approveChangeControl: (ccfId) => void runMutation('approveChangeControl', { ccfId }),
+        advanceChangeControl: async (input) => await runMutation<ChangeControlRecord>('advanceChangeControl', input),
         createMarketComplaint: async (input) => await runMutation<MarketComplaintRecord>('createMarketComplaint', input),
         updateQmsRecord: (input) => void runMutation('updateQmsRecord', input),
 
@@ -3416,8 +3474,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         initiateEmployeeExit: (input) => void runMutation('initiateEmployeeExit', input),
         clearDepartmentNoDues: (input) => void runMutation('clearDepartmentNoDues', input),
         generateFnfSettlement: (input) => void runMutation('generateFnfSettlement', input),
-        createTrainingRecord: (input) => void runMutation('createTrainingRecord', input),
-        completeTrainingRecord: (input) => void runMutation('completeTrainingRecord', input),
+        createTrainingRecord: async (input) => await runMutation<EmployeeTrainingRecord>('createTrainingRecord', input),
+        bulkAssignTraining: async (input) =>
+          await runMutation<{ assignedCount: number; rejected: Array<{ employeeId: string; reason: string }> }>('bulkAssignTraining', input),
+        completeTrainingRecord: async (input) => (await runMutation('completeTrainingRecord', input)) !== null,
         saveSopAssessmentConfig: async (input) =>
           await runMutation<SopDocument>('saveSopAssessmentConfig', input),
         saveSopQuestion: async (input) =>
@@ -3445,10 +3505,23 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               headers: { Authorization: `Bearer ${authToken}` },
             });
             const json = await parseApiResponse<{
-              kind?: 'PDF' | 'DOCX_TEXT' | 'TEXT' | 'UNSUPPORTED';
+              kind?: 'PDF' | 'DOCX_HTML' | 'DOCX_TEXT' | 'TEXT' | 'UNSUPPORTED';
               fileName?: string;
               mimeType?: string;
               version?: string;
+              sha256Checksum?: string;
+              uploadedAt?: string;
+              htmlContent?: string;
+              revisionMeta?: {
+                sopNumber: string;
+                sopVersion: string;
+                sopStatus: string;
+                effectiveDate: string;
+                controlledCopyNo: string;
+                isEffectiveRevision: boolean;
+                isSuperseded: boolean;
+                isWithdrawn: boolean;
+              } | null;
               pages?: string[];
             }>(resp);
             if (!resp.ok || !json.ok) {

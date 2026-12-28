@@ -14,7 +14,6 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import { useErp } from '../../context/ErpContext';
-import { DEPARTMENTS } from '../../data/erpDemoSeed';
 import { stampDemoWatermark } from '../../utils/erpPdfExcel';
 import { DocumentAttachmentsButton } from './DocumentAttachmentsButton';
 import { ControlledSopReaderModal } from './ControlledSopReaderModal';
@@ -30,6 +29,7 @@ export const TrainingComplianceView: React.FC = () => {
     getModuleLabel,
     employees,
     sops,
+    documents,
     trainingRecords,
     trainingAuditLogs,
     trainingEscalationAlerts,
@@ -55,9 +55,41 @@ export const TrainingComplianceView: React.FC = () => {
   const [showRoleMatrix, setShowRoleMatrix] = useState(false);
   const [showAuditLog, setShowAuditLog] = useState(false);
   const [showAssignModal, setShowAssignModal] = useState(false);
+  const [assignError, setAssignError] = useState('');
+  const [assignBusy, setAssignBusy] = useState(false);
   const [assessTarget, setAssessTarget] = useState<EmployeeTrainingRecord | null>(null);
   const [assessScore, setAssessScore] = useState(88);
   const [assessRemarks, setAssessRemarks] = useState('Assessment evaluated and verified.');
+
+  // Eligible active employees strictly from authenticated organisation
+  const eligibleEmployees = useMemo(
+    () =>
+      employees.filter(
+        (e) =>
+          e.status === 'ACTIVE' &&
+          (!activeOrganisation?.organisation_id || e.organisation_id === activeOrganisation.organisation_id)
+      ),
+    [employees, activeOrganisation?.organisation_id]
+  );
+
+  // Only EFFECTIVE SOPs with a retrievable document or completed authored content
+  const assignableEffectiveSops = useMemo(
+    () =>
+      sops.filter((s) => {
+        if (s.status !== 'EFFECTIVE') return false;
+        if (activeOrganisation?.organisation_id && s.organisation_id !== activeOrganisation.organisation_id) return false;
+        const hasDoc = Boolean(
+          s.sopDocxId &&
+            (documents ?? []).some(
+              (d) => d.id === s.sopDocxId && d.organisation_id === s.organisation_id && d.status === 'ACTIVE'
+            )
+        );
+        const ac = s.authoredContent;
+        const hasAuthored = Boolean(ac?.purpose?.trim() && ac?.scope?.trim() && ac?.procedure?.trim());
+        return hasDoc || hasAuthored;
+      }),
+    [sops, documents, activeOrganisation?.organisation_id]
+  );
 
   // Controlled SOP Reader & Assessment modal target
   const [readerTarget, setReaderTarget] = useState<EmployeeTrainingRecord | null>(null);
@@ -123,14 +155,20 @@ export const TrainingComplianceView: React.FC = () => {
     doc.save(`${rec.certificateDocRef || rec.trainingNo}_${rec.empCode}.pdf`);
   };
 
-  const [form, setForm] = useState({
-    empCode: employees[0]?.empCode ?? '',
-    empName: employees[0]?.name ?? '',
-    department: employees[0]?.department ?? DEPARTMENTS[0],
+  const makeBlankForm = () => ({
+    employeeId: '',
+    empCode: '',
+    empName: '',
+    department: '',
+    designation: '',
+    plantCode: '',
     category: 'GMP' as EmployeeTrainingRecord['category'],
     trainingType: 'ANNUAL_REFRESHER' as EmployeeTrainingRecord['trainingType'],
     topicTitle: '',
-    sopRef: 'SOP-QA-',
+    courseCode: '',
+    sopId: '',
+    sopRef: '',
+    trainerEmployeeId: '',
     trainerName: '',
     scheduledDate: new Date().toISOString().slice(0, 10),
     dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
@@ -139,6 +177,8 @@ export const TrainingComplianceView: React.FC = () => {
     mandatory: true,
     remarks: '',
   });
+
+  const [form, setForm] = useState(makeBlankForm);
 
   const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -210,13 +250,8 @@ export const TrainingComplianceView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              const first = employees[0];
-              setForm((prev) => ({
-                ...prev,
-                empCode: prev.empCode || first?.empCode || 'EMP-101',
-                empName: prev.empName || first?.name || '',
-                department: prev.department || first?.department || DEPARTMENTS[0],
-              }));
+              setAssignError('');
+              setForm(makeBlankForm());
               setShowAssignModal(true);
             }}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#0A6ED1] hover:bg-[#085CAF] text-white rounded whitespace-nowrap shrink-0"
@@ -478,7 +513,8 @@ export const TrainingComplianceView: React.FC = () => {
                   <td className="py-2.5 px-3">
                     <div className="font-semibold text-slate-900 dark:text-white">{r.topicTitle}</div>
                     <div className="text-[11px] text-slate-500 font-mono">
-                      {r.category} {r.sopRef ? `· ${r.sopRef}` : ''} {r.mandatory ? '· Mandatory' : ''}
+                      {r.category} {r.sopRef ? `· ${r.sopRef}${r.sopVersion ? ` v${r.sopVersion}` : ''}` : r.courseCode ? `· ${r.courseCode}` : ''} {r.mandatory ? '· Mandatory' : ''}
+                      {r.isHistoricalRevision ? ' · HISTORICAL REV' : ''}
                     </div>
                   </td>
                   <td className="py-2.5 px-3">
@@ -595,161 +631,312 @@ export const TrainingComplianceView: React.FC = () => {
         </table>
       </div>
 
-      {/* Assign Training Modal */}
-      {showAssignModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md w-full max-w-lg p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <h3 className="text-sm font-bold">Assign Employee Training</h3>
-              <button type="button" onClick={() => setShowAssignModal(false)} className="text-slate-400">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="col-span-2">
-                <label className="block font-semibold mb-1">Employee</label>
-                <select
-                  value={form.empCode}
-                  onChange={(e) => {
-                    const emp = employees.find((x) => x.empCode === e.target.value);
-                    setForm({
-                      ...form,
-                      empCode: e.target.value,
-                      empName: emp?.name ?? form.empName,
-                      department: emp?.department ?? form.department,
-                    });
+      {/* Assign Training Modal (ZERO Fallbacks — Mandatory Active Employee & Effective SOP Selection) */}
+      {showAssignModal && (() => {
+        const selectedEmp = eligibleEmployees.find((e) => e.id === form.employeeId) ?? null;
+        const selectedSop = assignableEffectiveSops.find((s) => s.id === form.sopId) ?? null;
+        const isSopCategory = form.category === 'SOP';
+        const canSubmitAssign =
+          !assignBusy &&
+          eligibleEmployees.length > 0 &&
+          Boolean(selectedEmp) &&
+          Boolean(form.trainerEmployeeId || form.trainerName.trim()) &&
+          (isSopCategory ? Boolean(selectedSop) : Boolean(form.topicTitle.trim() || form.courseCode.trim()));
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md w-full max-w-xl max-h-[92vh] overflow-y-auto p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                <h3 className="text-sm font-bold">Assign Employee Training</h3>
+                <button type="button" onClick={() => setShowAssignModal(false)} className="text-slate-400">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {eligibleEmployees.length === 0 && (
+                <div className="p-3 rounded border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200 text-xs font-semibold">
+                  No eligible active employees found. Please create and approve the employee record in HR Master first.
+                </div>
+              )}
+
+              {assignError && (
+                <div className="p-2.5 rounded border border-rose-300 bg-rose-50 text-rose-700 text-[11px] font-semibold">
+                  {assignError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="col-span-2">
+                  <label className="block font-semibold mb-1">Employee *</label>
+                  <select
+                    value={form.employeeId}
+                    onChange={(e) => {
+                      const emp = eligibleEmployees.find((x) => x.id === e.target.value);
+                      setForm({
+                        ...form,
+                        employeeId: emp?.id ?? '',
+                        empCode: emp?.empCode ?? '',
+                        empName: emp?.name ?? '',
+                        department: emp?.department ?? '',
+                        designation: emp?.designation ?? '',
+                        plantCode: emp?.plantCode ?? '',
+                      });
+                    }}
+                    disabled={eligibleEmployees.length === 0}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 disabled:opacity-60"
+                  >
+                    <option value="">Select Employee – Mandatory</option>
+                    {eligibleEmployees.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.empCode} — {e.name} | {e.department} | {e.designation}{e.plantCode ? ` | Plant: ${e.plantCode}` : ''} | {e.status}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedEmp && (
+                    <div className="mt-1 p-2 rounded bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-[10px] font-mono text-slate-600 dark:text-slate-300 flex flex-wrap gap-3">
+                      <span>ID: <strong>{selectedEmp.empCode}</strong></span>
+                      <span>Name: <strong>{selectedEmp.name}</strong></span>
+                      <span>Dept: <strong>{selectedEmp.department}</strong></span>
+                      <span>Desig: <strong>{selectedEmp.designation}</strong></span>
+                      {selectedEmp.plantCode && <span>Plant: <strong>{selectedEmp.plantCode}</strong></span>}
+                      <span>Status: <strong className="text-emerald-600">{selectedEmp.status}</strong></span>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-semibold mb-1">Category *</label>
+                  <select
+                    value={form.category}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as EmployeeTrainingRecord['category'];
+                      setForm({
+                        ...form,
+                        category: nextCat,
+                        sopId: '',
+                        sopRef: '',
+                        topicTitle: nextCat === 'SOP' ? '' : form.topicTitle,
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                  >
+                    <option value="GMP">GMP</option>
+                    <option value="SOP">SOP</option>
+                    <option value="SAFETY">Safety / EHS</option>
+                    <option value="ROLE_SPECIFIC">Role-Specific</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold mb-1">Training Type *</label>
+                  <select
+                    value={form.trainingType}
+                    onChange={(e) => setForm({ ...form, trainingType: e.target.value as EmployeeTrainingRecord['trainingType'] })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                  >
+                    <option value="INDUCTION">Induction</option>
+                    <option value="ANNUAL_REFRESHER">Annual Refresher</option>
+                    <option value="SOP_REVISION">SOP Revision</option>
+                    <option value="ON_THE_JOB">On-the-Job</option>
+                  </select>
+                </div>
+
+                {isSopCategory ? (
+                  <div className="col-span-2 space-y-1.5">
+                    <label className="block font-semibold">Effective SOP (EDMS) *</label>
+                    {assignableEffectiveSops.length === 0 ? (
+                      <div className="p-2.5 rounded border border-amber-300 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-[11px]">
+                        No EFFECTIVE SOPs with a valid uploaded file or authored procedure exist in EDMS. Publish &amp; QA-approve an SOP before assigning SOP training.
+                      </div>
+                    ) : (
+                      <select
+                        value={form.sopId}
+                        onChange={(e) => {
+                          const s = assignableEffectiveSops.find((x) => x.id === e.target.value);
+                          setForm({
+                            ...form,
+                            sopId: s?.id ?? '',
+                            sopRef: s?.sopNumber ?? '',
+                            topicTitle: s?.title ?? '',
+                            passScorePct: s?.passingScorePercent ?? 80,
+                          });
+                        }}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                      >
+                        <option value="">Select Effective SOP – Mandatory</option>
+                        {assignableEffectiveSops.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.sopNumber} v{s.version} — {s.title} ({s.department})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {selectedSop && (
+                      <div className="p-2 rounded bg-sky-50/60 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-[10px] font-mono text-slate-700 dark:text-slate-300">
+                        Auto-linked: <strong>{selectedSop.sopNumber} v{selectedSop.version}</strong> · {selectedSop.title} · Dept: {selectedSop.department}
+                        {selectedSop.sopDocumentChecksum ? ` · SHA-256: ${selectedSop.sopDocumentChecksum.slice(0, 12)}…` : ' · Authored ERP Content'}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="block font-semibold mb-1">Course / Topic Code</label>
+                      <input
+                        value={form.courseCode}
+                        onChange={(e) => setForm({ ...form, courseCode: e.target.value })}
+                        placeholder="e.g., GMP-101"
+                        className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="block font-semibold mb-1">Topic Title *</label>
+                      <input
+                        value={form.topicTitle}
+                        onChange={(e) => setForm({ ...form, topicTitle: e.target.value })}
+                        placeholder="e.g., cGMP Data Integrity"
+                        className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div className="col-span-2">
+                  <label className="block font-semibold mb-1">Authorized Trainer *</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      value={form.trainerEmployeeId}
+                      onChange={(e) => {
+                        const tr = eligibleEmployees.find((x) => x.id === e.target.value);
+                        setForm({
+                          ...form,
+                          trainerEmployeeId: tr?.id ?? '',
+                          trainerName: tr ? `${tr.name} (${tr.empCode})` : '',
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                    >
+                      <option value="">Select Active Employee Trainer...</option>
+                      {eligibleEmployees.map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.empCode} — {e.name} ({e.department})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={form.trainerName}
+                      onChange={(e) => setForm({ ...form, trainerEmployeeId: '', trainerName: e.target.value })}
+                      placeholder="Or authorized trainer full name"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold mb-1">Scheduled Date</label>
+                  <input
+                    type="date"
+                    value={form.scheduledDate}
+                    onChange={(e) => setForm({ ...form, scheduledDate: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Due Date</label>
+                  <input
+                    type="date"
+                    value={form.dueDate}
+                    onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Pass Score (%)</label>
+                  <input
+                    type="number"
+                    min={50}
+                    max={100}
+                    value={form.passScorePct}
+                    onChange={(e) => setForm({ ...form, passScorePct: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Min Read Timer (5–30 min)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={30}
+                    value={form.minReadMinutes}
+                    onChange={(e) => setForm({ ...form, minReadMinutes: Math.max(5, Math.min(30, Number(e.target.value))) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <label className="flex items-center gap-2 font-semibold col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={form.mandatory}
+                    onChange={(e) => setForm({ ...form, mandatory: e.target.checked })}
+                    className="accent-[#0A6ED1]"
+                  />
+                  Mandatory Compliance Training
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setShowAssignModal(false)} className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!canSubmitAssign}
+                  onClick={async () => {
+                    if (!selectedEmp) {
+                      setAssignError('Select Employee – Mandatory.');
+                      return;
+                    }
+                    if (isSopCategory && !selectedSop) {
+                      setAssignError('Select an EFFECTIVE SOP from EDMS.');
+                      return;
+                    }
+                    setAssignBusy(true);
+                    setAssignError('');
+                    try {
+                      const created = await createTrainingRecord({
+                        employeeId: selectedEmp.id,
+                        empCode: selectedEmp.empCode,
+                        category: form.category,
+                        trainingType: form.trainingType,
+                        sopId: isSopCategory ? selectedSop?.id : undefined,
+                        sopRef: isSopCategory ? selectedSop?.sopNumber : undefined,
+                        courseCode: !isSopCategory ? form.courseCode.trim() || undefined : undefined,
+                        topicTitle: isSopCategory ? selectedSop?.title : form.topicTitle.trim(),
+                        trainerEmployeeId: form.trainerEmployeeId || undefined,
+                        trainerName: form.trainerName.trim(),
+                        scheduledDate: form.scheduledDate,
+                        dueDate: form.dueDate,
+                        passScorePct: form.passScorePct,
+                        minReadMinutes: form.minReadMinutes,
+                        mandatory: form.mandatory,
+                        remarks: form.remarks,
+                      });
+                      if (created) {
+                        setShowAssignModal(false);
+                        setForm(makeBlankForm());
+                      }
+                    } finally {
+                      setAssignBusy(false);
+                    }
                   }}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
+                  className="px-3.5 py-1.5 text-xs font-semibold bg-[#0A6ED1] text-white rounded disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  {employees.map((e) => (
-                    <option key={e.id} value={e.empCode}>
-                      {e.empCode} — {e.name} ({e.department})
-                    </option>
-                  ))}
-                </select>
+                  {assignBusy ? 'Assigning...' : 'Create Assignment'}
+                </button>
               </div>
-              <div>
-                <label className="block font-semibold mb-1">Category</label>
-                <select
-                  value={form.category}
-                  onChange={(e) => setForm({ ...form, category: e.target.value as EmployeeTrainingRecord['category'] })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                >
-                  <option value="GMP">GMP</option>
-                  <option value="SOP">SOP</option>
-                  <option value="SAFETY">Safety / EHS</option>
-                  <option value="ROLE_SPECIFIC">Role-Specific</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Training Type</label>
-                <select
-                  value={form.trainingType}
-                  onChange={(e) => setForm({ ...form, trainingType: e.target.value as EmployeeTrainingRecord['trainingType'] })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                >
-                  <option value="INDUCTION">Induction</option>
-                  <option value="ANNUAL_REFRESHER">Annual Refresher</option>
-                  <option value="SOP_REVISION">SOP Revision</option>
-                  <option value="ON_THE_JOB">On-the-Job</option>
-                </select>
-              </div>
-              <div className="col-span-2">
-                <label className="block font-semibold mb-1">Topic Title *</label>
-                <input
-                  value={form.topicTitle}
-                  onChange={(e) => setForm({ ...form, topicTitle: e.target.value })}
-                  placeholder="e.g., cGMP Data Integrity & Deviation Handling"
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">SOP Ref</label>
-                <input
-                  value={form.sopRef}
-                  onChange={(e) => setForm({ ...form, sopRef: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Trainer Name *</label>
-                <input
-                  value={form.trainerName}
-                  onChange={(e) => setForm({ ...form, trainerName: e.target.value })}
-                  placeholder="QA Lead / Department Trainer"
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Scheduled Date</label>
-                <input
-                  type="date"
-                  value={form.scheduledDate}
-                  onChange={(e) => setForm({ ...form, scheduledDate: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Due Date</label>
-                <input
-                  type="date"
-                  value={form.dueDate}
-                  onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Pass Score (%)</label>
-                <input
-                  type="number"
-                  min={50}
-                  max={100}
-                  value={form.passScorePct}
-                  onChange={(e) => setForm({ ...form, passScorePct: Number(e.target.value) })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Min Read Timer (5–30 min)</label>
-                <input
-                  type="number"
-                  min={5}
-                  max={30}
-                  value={form.minReadMinutes}
-                  onChange={(e) => setForm({ ...form, minReadMinutes: Math.max(5, Math.min(30, Number(e.target.value))) })}
-                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950"
-                />
-              </div>
-              <label className="flex items-center gap-2 font-semibold col-span-2">
-                <input
-                  type="checkbox"
-                  checked={form.mandatory}
-                  onChange={(e) => setForm({ ...form, mandatory: e.target.checked })}
-                  className="accent-[#0A6ED1]"
-                />
-                Mandatory Compliance Training
-              </label>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAssignModal(false)} className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded">
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!form.topicTitle.trim()) return;
-                  createTrainingRecord(form);
-                  setShowAssignModal(false);
-                  setForm({ ...form, topicTitle: '', trainerName: '' });
-                }}
-                className="px-3.5 py-1.5 text-xs font-semibold bg-[#0A6ED1] text-white rounded"
-              >
-                Create Assignment
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Evaluate Training Modal */}
       {assessTarget && (

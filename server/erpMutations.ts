@@ -156,6 +156,14 @@ export class BadRequestError extends Error {
   }
 }
 
+export class ConflictError extends Error {
+  statusCode = 409;
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConflictError';
+  }
+}
+
 let _activeOverrideReasons: string[] | null = null;
 
 function recordOverrideBypass(reason: string) {
@@ -3309,17 +3317,55 @@ function runErpMutationSwitch(params: {
       requirePriv(user, 'qm', 'add');
       const nowIso = new Date().toISOString();
       const sopNumber = String(payload.sopNumber || `SOP-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`).trim().toUpperCase();
+      const version = String(payload.version || '1.0').trim();
+      const title = String(payload.title || '').trim();
+      if (!title) throw new BadRequestError('SOP title is required.');
+      const dupVersion = db.sops.some(
+        (s) => s.organisation_id === orgId && s.sopNumber.toUpperCase() === sopNumber && s.version === version
+      );
+      if (dupVersion) {
+        throw new ConflictError(`SOP ${sopNumber} v${version} already exists in this organisation. Use Revise SOP for a new version.`);
+      }
+      const creationMode: 'AUTHORED' | 'UPLOADED' = payload.creationMode === 'UPLOADED' ? 'UPLOADED' : 'AUTHORED';
+      const authoredContent = payload.authoredContent
+        ? {
+            purpose: String(payload.authoredContent.purpose || '').trim(),
+            scope: String(payload.authoredContent.scope || '').trim(),
+            responsibilities: String(payload.authoredContent.responsibilities || '').trim(),
+            precautions: String(payload.authoredContent.precautions || '').trim(),
+            materialsEquipment: String(payload.authoredContent.materialsEquipment || '').trim(),
+            procedure: String(payload.authoredContent.procedure || '').trim(),
+            references: String(payload.authoredContent.references || '').trim(),
+            annexuresSummary: String(payload.authoredContent.annexuresSummary || '').trim(),
+            revisionHistory: String(payload.authoredContent.revisionHistory || `v${version}: Initial draft`).trim(),
+            lastEditedBy: user.name,
+            lastEditedAt: nowIso,
+          }
+        : undefined;
+      let linkedDocChecksum: string | undefined;
+      if (payload.sopDocxId) {
+        const doc = (db.documents ?? []).find(
+          (d) => d.id === payload.sopDocxId && d.organisation_id === orgId && d.status === 'ACTIVE'
+        );
+        if (!doc) throw new BadRequestError('Linked SOP document file does not exist or is inactive in this organisation.');
+        linkedDocChecksum = doc.sha256Checksum;
+      }
       const annexures: SopAnnexureItem[] = Array.isArray(payload.annexures) ? payload.annexures : [];
       const item: SopDocument = {
         ...payload,
         id: makeId('sop'),
         organisation_id: orgId,
         sopNumber,
+        version,
+        title,
+        creationMode,
+        authoredContent,
         status: 'DRAFT',
         workflowStage: 'DRAFT',
         allowTraineeDownload: false,
         sopDocxId: payload.sopDocxId || undefined,
         sopDocxName: payload.sopDocxName || undefined,
+        sopDocumentChecksum: linkedDocChecksum,
         annexures,
         preparedByUserId: user.id,
         preparedByName: user.name,
@@ -3332,7 +3378,12 @@ function runErpMutationSwitch(params: {
             actorName: user.name,
             actorRole: user.roleTitle,
             timestamp: nowIso,
-            remarks: String(payload.remarks || 'Draft SOP initiated using predefined .docx template.'),
+            remarks: String(
+              payload.remarks ||
+                (creationMode === 'UPLOADED'
+                  ? 'Draft SOP initiated via controlled PDF/DOCX upload.'
+                  : 'Draft SOP authored inside ERP structured editor.')
+            ),
           },
         ],
       };
@@ -3343,13 +3394,64 @@ function runErpMutationSwitch(params: {
           auditLogs: appendServerAudit(db, user, orgId, {
             module: 'SAP QM (SOP EDMS)',
             action: 'CREATE',
-            recordRef: sopNumber,
+            recordRef: `${sopNumber} v${version}`,
             oldValue: 'None',
-            newValue: `DRAFT created by ${user.name} (awaiting 5-tier Dept → QA approval)`,
+            newValue: `DRAFT (${creationMode}) created by ${user.name} (awaiting sequential Dept → QA approval)`,
           }),
         },
-        message: `SOP ${sopNumber} drafted and placed into Dept → QA approval workflow.`,
+        message: `SOP ${sopNumber} v${version} (${creationMode}) saved as DRAFT.`,
         result: item,
+      };
+    }
+
+    case 'updateSopDraftContent': {
+      requirePriv(user, 'qm', 'edit');
+      const unrestricted = isSuperSuperAdmin(user);
+      const sop = db.sops.find((s) => s.id === payload.sopId && (unrestricted || s.organisation_id === orgId));
+      if (!sop) throw new BadRequestError('SOP document not found.');
+      if (sop.status !== 'DRAFT' && sop.status !== 'REJECTED') {
+        throw new BadRequestError(
+          `SOP ${sop.sopNumber} v${sop.version} is ${sop.status} and cannot be edited directly. Create a new revision instead.`
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const c = payload.authoredContent || {};
+      const nextContent = {
+        purpose: String(c.purpose ?? sop.authoredContent?.purpose ?? '').trim(),
+        scope: String(c.scope ?? sop.authoredContent?.scope ?? '').trim(),
+        responsibilities: String(c.responsibilities ?? sop.authoredContent?.responsibilities ?? '').trim(),
+        precautions: String(c.precautions ?? sop.authoredContent?.precautions ?? '').trim(),
+        materialsEquipment: String(c.materialsEquipment ?? sop.authoredContent?.materialsEquipment ?? '').trim(),
+        procedure: String(c.procedure ?? sop.authoredContent?.procedure ?? '').trim(),
+        references: String(c.references ?? sop.authoredContent?.references ?? '').trim(),
+        annexuresSummary: String(c.annexuresSummary ?? sop.authoredContent?.annexuresSummary ?? '').trim(),
+        revisionHistory: String(c.revisionHistory ?? sop.authoredContent?.revisionHistory ?? '').trim(),
+        lastEditedBy: user.name,
+        lastEditedAt: nowIso,
+      };
+      const updatedSop: SopDocument = {
+        ...sop,
+        title: String(payload.title || sop.title).trim(),
+        department: String(payload.department || sop.department).trim(),
+        creationMode: sop.sopDocxId ? sop.creationMode : 'AUTHORED',
+        authoredContent: nextContent,
+        status: 'DRAFT',
+        workflowStage: 'DRAFT',
+      };
+      return {
+        db: {
+          ...db,
+          sops: db.sops.map((s) => (s.id === sop.id ? updatedSop : s)),
+          auditLogs: appendServerAudit(db, user, sop.organisation_id, {
+            module: 'SAP QM (SOP EDMS)',
+            action: 'UPDATE',
+            recordRef: `${sop.sopNumber} v${sop.version}`,
+            oldValue: `${sop.status} content`,
+            newValue: `Authored SOP draft updated by ${user.name}`,
+          }),
+        },
+        message: `SOP ${sop.sopNumber} v${sop.version} draft content saved.`,
+        result: updatedSop,
       };
     }
 
@@ -3358,12 +3460,25 @@ function runErpMutationSwitch(params: {
       const unrestricted = isSuperSuperAdmin(user);
       const sop = db.sops.find((s) => s.id === payload.sopId && (unrestricted || s.organisation_id === orgId));
       if (!sop) throw new BadRequestError('SOP document not found.');
+      const isAnnexure = Boolean(payload.isAnnexure);
+      if (!isAnnexure && (sop.status === 'EFFECTIVE' || sop.status === 'SUPERSEDED' || sop.status === 'WITHDRAWN' || sop.status === 'OBSOLETE')) {
+        throw new BadRequestError(
+          `Cannot overwrite the main controlled file of ${sop.status} SOP ${sop.sopNumber} v${sop.version}. Use Revise SOP to issue a new revision.`
+        );
+      }
       const fileName = String(payload.fileName || '').trim();
-      if (!fileName.toLowerCase().endsWith('.docx')) {
-        throw new BadRequestError('Strict format enforcement: only .docx files are allowed for SOPs and Annexures.');
+      const lowerFile = fileName.toLowerCase();
+      if (!lowerFile.endsWith('.docx') && !lowerFile.endsWith('.pdf')) {
+        throw new BadRequestError('Strict format enforcement: only authorized PDF (.pdf) and Word (.docx) files are allowed for SOPs and Annexures.');
+      }
+      const docId = String(payload.docId || '').trim();
+      const storedDoc = docId
+        ? (db.documents ?? []).find((d) => d.id === docId && d.organisation_id === sop.organisation_id && d.status === 'ACTIVE')
+        : undefined;
+      if (!storedDoc) {
+        throw new BadRequestError('Referenced uploaded document was not found or is inactive in this organisation.');
       }
       const nowIso = new Date().toISOString();
-      const isAnnexure = Boolean(payload.isAnnexure);
       const updatedSop: SopDocument = isAnnexure
         ? {
             ...sop,
@@ -3373,16 +3488,19 @@ function runErpMutationSwitch(params: {
                 id: makeId('anx'),
                 annexureNo: String(payload.annexureNo || `ANNEX-${(sop.annexures?.length ?? 0) + 1}`).trim(),
                 title: String(payload.title || fileName).trim(),
-                docId: String(payload.docId || ''),
-                fileName,
+                docId: storedDoc.id,
+                fileName: storedDoc.fileName,
+                checksum: storedDoc.sha256Checksum,
                 uploadedAt: nowIso,
               },
             ],
           }
         : {
             ...sop,
-            sopDocxId: String(payload.docId || ''),
-            sopDocxName: fileName,
+            creationMode: 'UPLOADED',
+            sopDocxId: storedDoc.id,
+            sopDocxName: storedDoc.fileName,
+            sopDocumentChecksum: storedDoc.sha256Checksum,
           };
       return {
         db: {
@@ -3391,12 +3509,151 @@ function runErpMutationSwitch(params: {
           auditLogs: appendServerAudit(db, user, sop.organisation_id, {
             module: 'SAP QM (SOP EDMS)',
             action: 'UPDATE',
-            recordRef: sop.sopNumber,
-            oldValue: isAnnexure ? 'Annexures list' : sop.sopDocxName || 'No .docx attached',
-            newValue: `${isAnnexure ? 'Annexure' : 'SOP'} .docx attached: ${fileName}`,
+            recordRef: `${sop.sopNumber} v${sop.version}`,
+            oldValue: isAnnexure ? 'Annexures list' : sop.sopDocxName || 'No file attached',
+            newValue: `${isAnnexure ? 'Annexure' : 'SOP'} attached: ${storedDoc.fileName}${storedDoc.sha256Checksum ? ` (SHA256:${storedDoc.sha256Checksum.slice(0, 12)})` : ''}`,
           }),
         },
-        message: `${isAnnexure ? 'Annexure' : 'SOP'} .docx (${fileName}) linked to ${sop.sopNumber}.`,
+        message: `${isAnnexure ? 'Annexure' : 'SOP'} (${storedDoc.fileName}) linked to ${sop.sopNumber} v${sop.version}.`,
+        result: updatedSop,
+      };
+    }
+
+    case 'reviseSop': {
+      requirePriv(user, 'qm', 'edit');
+      const unrestricted = isSuperSuperAdmin(user);
+      const sourceSop = db.sops.find((s) => s.id === payload.sopId && (unrestricted || s.organisation_id === orgId));
+      if (!sourceSop) throw new BadRequestError('Source SOP not found.');
+      if (sourceSop.status !== 'EFFECTIVE' && sourceSop.status !== 'REVIEW_DUE') {
+        throw new BadRequestError('Only EFFECTIVE or REVIEW_DUE SOPs can be revised into a new version.');
+      }
+      const nextVersion = String(payload.newVersion || '').trim() || `${(Number.parseFloat(sourceSop.version) + 1 || 2).toFixed(1)}`;
+      const dup = db.sops.some(
+        (s) => s.organisation_id === sourceSop.organisation_id && s.sopNumber === sourceSop.sopNumber && s.version === nextVersion
+      );
+      if (dup) throw new ConflictError(`Revision v${nextVersion} of ${sourceSop.sopNumber} already exists.`);
+      const nowIso = new Date().toISOString();
+      const linkedCcf = payload.changeControlId
+        ? db.changeControls.find((c) => c.id === payload.changeControlId && c.organisation_id === sourceSop.organisation_id)
+        : undefined;
+      const newRevision: SopDocument = {
+        ...sourceSop,
+        id: makeId('sop'),
+        version: nextVersion,
+        status: 'DRAFT',
+        workflowStage: 'DRAFT',
+        supersedesSopId: sourceSop.id,
+        supersededBySopId: undefined,
+        linkedChangeControlId: linkedCcf?.id,
+        linkedChangeControlNo: linkedCcf?.ccfNumber,
+        retrainingImpactNote: String(payload.retrainingImpactNote || 'Revision retraining impact assessment required upon QA approval.').trim(),
+        sopDocxId: payload.sopDocxId || undefined,
+        sopDocxName: payload.sopDocxName || undefined,
+        sopDocumentChecksum: undefined,
+        authoredContent: sourceSop.authoredContent
+          ? {
+              ...sourceSop.authoredContent,
+              revisionHistory: `${sourceSop.authoredContent.revisionHistory || ''}\nv${nextVersion}: Initiated revision (${String(payload.reason || 'Controlled revision').trim()})`.trim(),
+              lastEditedBy: user.name,
+              lastEditedAt: nowIso,
+            }
+          : undefined,
+        preparedByUserId: user.id,
+        preparedByName: user.name,
+        preparedAt: nowIso,
+        deptTechCheckedByUserId: undefined,
+        deptTechCheckedByName: undefined,
+        deptTechCheckedAt: undefined,
+        deptHeadApprovedByUserId: undefined,
+        deptHeadApprovedByName: undefined,
+        deptHeadApprovedAt: undefined,
+        qaReviewedByUserId: undefined,
+        qaReviewedByName: undefined,
+        qaReviewedAt: undefined,
+        qaFinalApprovedByUserId: undefined,
+        qaFinalApprovedByName: undefined,
+        qaFinalApprovedAt: undefined,
+        approvalTrail: [
+          {
+            stage: 'REVISION_INITIATED',
+            action: 'SUBMITTED',
+            actorUserId: user.id,
+            actorName: user.name,
+            actorRole: user.roleTitle,
+            timestamp: nowIso,
+            remarks: `Revised from v${sourceSop.version}: ${String(payload.reason || 'Periodic/Change Control revision').trim()}`,
+          },
+        ],
+      };
+      return {
+        db: {
+          ...db,
+          sops: [newRevision, ...db.sops],
+          auditLogs: appendServerAudit(db, user, sourceSop.organisation_id, {
+            module: 'SAP QM (SOP EDMS)',
+            action: 'CREATE',
+            recordRef: `${newRevision.sopNumber} v${nextVersion}`,
+            oldValue: `EFFECTIVE v${sourceSop.version}`,
+            newValue: `DRAFT v${nextVersion} initiated (prior v${sourceSop.version} remains effective until QA release)${linkedCcf ? ` · ${linkedCcf.ccfNumber}` : ''}`,
+          }),
+        },
+        message: `Revision ${newRevision.sopNumber} v${nextVersion} drafted. Existing v${sourceSop.version} remains EFFECTIVE until QA releases v${nextVersion}.`,
+        result: newRevision,
+      };
+    }
+
+    case 'transitionSopLifecycle': {
+      requirePriv(user, 'qm', 'approve');
+      const unrestricted = isSuperSuperAdmin(user);
+      const sop = db.sops.find((s) => s.id === payload.sopId && (unrestricted || s.organisation_id === orgId));
+      if (!sop) throw new BadRequestError('SOP document not found.');
+      const targetStatus = String(payload.status || '').toUpperCase();
+      const reason = String(payload.reason || '').trim();
+      if (!reason) throw new BadRequestError('Mandatory reason is required for SOP lifecycle transitions.');
+      if (targetStatus !== 'REVIEW_DUE' && targetStatus !== 'WITHDRAWN') {
+        throw new BadRequestError('Supported lifecycle transitions: REVIEW_DUE, WITHDRAWN.');
+      }
+      if (targetStatus === 'REVIEW_DUE' && sop.status !== 'EFFECTIVE') {
+        throw new BadRequestError('Only EFFECTIVE SOPs can be marked REVIEW_DUE.');
+      }
+      if (targetStatus === 'WITHDRAWN' && (sop.status === 'WITHDRAWN' || sop.status === 'SUPERSEDED')) {
+        throw new BadRequestError(`SOP is already ${sop.status}.`);
+      }
+      const nowIso = new Date().toISOString();
+      const updatedSop: SopDocument = {
+        ...sop,
+        status: targetStatus as SopDocument['status'],
+        workflowStage: targetStatus as SopWorkflowStage,
+        withdrawalReason: targetStatus === 'WITHDRAWN' ? reason : sop.withdrawalReason,
+        approvalTrail: [
+          ...(sop.approvalTrail ?? []),
+          {
+            stage: targetStatus as SopWorkflowStage,
+            action: targetStatus as 'REVIEW_DUE' | 'WITHDRAWN',
+            actorUserId: user.id,
+            actorName: user.name,
+            actorRole: user.roleTitle,
+            timestamp: nowIso,
+            remarks: reason,
+          },
+        ],
+      };
+      return {
+        db: {
+          ...db,
+          sops: db.sops.map((s) => (s.id === sop.id ? updatedSop : s)),
+          auditLogs: appendServerAudit(db, user, sop.organisation_id, {
+            module: 'SAP QM (SOP EDMS)',
+            action: 'UPDATE',
+            recordRef: `${sop.sopNumber} v${sop.version}`,
+            oldValue: sop.status,
+            newValue: `${targetStatus}: ${reason}`,
+            approvedByUserId: user.id,
+            approvedByName: user.name,
+            approvedAt: nowIso,
+          }),
+        },
+        message: `SOP ${sop.sopNumber} v${sop.version} transitioned to ${targetStatus}.`,
         result: updatedSop,
       };
     }
@@ -3434,6 +3691,13 @@ function runErpMutationSwitch(params: {
       const currentStage: SopWorkflowStage = sop.workflowStage || (sop.status === 'EFFECTIVE' ? 'FINAL_QA_APPROVED' : 'DRAFT');
       const nowIso = new Date().toISOString();
 
+      if (
+        sop.status === 'SUPERSEDED' ||
+        sop.status === 'WITHDRAWN' ||
+        sop.status === 'OBSOLETE'
+      ) {
+        throw new BadRequestError(`SOP ${sop.sopNumber} v${sop.version} is ${sop.status} and cannot be advanced.`);
+      }
       if (currentStage === 'FINAL_QA_APPROVED' && !unrestricted) {
         throw new BadRequestError('SOP is already Final QA Approved and Effective.');
       }
@@ -3471,7 +3735,7 @@ function runErpMutationSwitch(params: {
               newValue: `REJECTED: ${remarks}`,
             }),
           },
-          message: `SOP ${sop.sopNumber} rejected / returned for revision.`,
+          message: `SOP ${sop.sopNumber} v${sop.version} rejected / returned for revision.`,
           result: nextSop,
         };
       }
@@ -3504,6 +3768,23 @@ function runErpMutationSwitch(params: {
       const makerCheckRef = { createdByUserId: sop.preparedByUserId };
       if (nextStage !== 'DRAFT') {
         assertMakerChecker(user, makerCheckRef, `${sop.sopNumber} (${nextStage})`);
+      }
+
+      // Prevent metadata-only SOPs from ever becoming EFFECTIVE
+      if (nextStage === 'FINAL_QA_APPROVED') {
+        const hasUploadedDoc = Boolean(
+          sop.sopDocxId &&
+            (db.documents ?? []).some(
+              (d) => d.id === sop.sopDocxId && d.organisation_id === sop.organisation_id && d.status === 'ACTIVE'
+            )
+        );
+        const ac = sop.authoredContent;
+        const hasAuthoredBody = Boolean(ac?.purpose?.trim() && ac?.scope?.trim() && ac?.procedure?.trim());
+        if (!hasUploadedDoc && !hasAuthoredBody) {
+          throw new BadRequestError(
+            `Cannot make ${sop.sopNumber} v${sop.version} EFFECTIVE: a metadata-only SOP is not valid. Upload an authorized PDF/DOCX file or complete Purpose, Scope, and Procedure in the SOP editor first.`
+          );
+        }
       }
 
       const patch: Partial<SopDocument> = {
@@ -3546,16 +3827,59 @@ function runErpMutationSwitch(params: {
         ],
       };
 
+      // Supersede prior EFFECTIVE revision of the same sopNumber and mark historical trainings
+      let supersededIds = new Set<string>();
+      const nextSops = db.sops.map((s) => {
+        if (s.id === sop.id) return updated;
+        if (
+          nextStage === 'FINAL_QA_APPROVED' &&
+          s.organisation_id === sop.organisation_id &&
+          s.sopNumber === sop.sopNumber &&
+          s.status === 'EFFECTIVE'
+        ) {
+          supersededIds.add(s.id);
+          return {
+            ...s,
+            status: 'SUPERSEDED' as const,
+            workflowStage: 'SUPERSEDED' as const,
+            supersededBySopId: updated.id,
+            approvalTrail: [
+              ...(s.approvalTrail ?? []),
+              {
+                stage: 'SUPERSEDED' as const,
+                action: 'SUPERSEDED' as const,
+                actorUserId: user.id,
+                actorName: user.name,
+                actorRole: user.roleTitle,
+                timestamp: nowIso,
+                remarks: `Superseded by ${updated.sopNumber} v${updated.version}`,
+              },
+            ],
+          };
+        }
+        return s;
+      });
+
+      const nextTrainingRecords =
+        nextStage === 'FINAL_QA_APPROVED' && supersededIds.size > 0
+          ? (db.trainingRecords ?? []).map((t) =>
+              t.organisation_id === sop.organisation_id && t.sopId && supersededIds.has(t.sopId)
+                ? { ...t, isHistoricalRevision: true }
+                : t
+            )
+          : db.trainingRecords ?? [];
+
       return {
         db: {
           ...db,
-          sops: db.sops.map((s) => (s.id === sop.id ? updated : s)),
+          sops: nextSops,
+          trainingRecords: nextTrainingRecords,
           auditLogs: appendServerAudit(db, user, sop.organisation_id, {
             module: 'SAP QM (SOP EDMS)',
             action: nextStage === 'FINAL_QA_APPROVED' ? 'APPROVE' : 'UPDATE',
-            recordRef: sop.sopNumber,
+            recordRef: `${sop.sopNumber} v${sop.version}`,
             oldValue: `${currentStage} (${sop.status})`,
-            newValue: `${nextStage} (${updated.status}) · ${remarks}`,
+            newValue: `${nextStage} (${updated.status}) · ${remarks}${supersededIds.size > 0 ? ' · Prior revision SUPERSEDED (historical training preserved)' : ''}`,
             approvedByUserId: user.id,
             approvedByName: user.name,
             approvedAt: nowIso,
@@ -3566,8 +3890,8 @@ function runErpMutationSwitch(params: {
         },
         message:
           nextStage === 'FINAL_QA_APPROVED'
-            ? `SOP ${sop.sopNumber} received Final QA Approval and is now EFFECTIVE.`
-            : `SOP ${sop.sopNumber} advanced to ${nextStage.replace(/_/g, ' ')}.`,
+            ? `SOP ${sop.sopNumber} v${sop.version} received Final QA Approval and is now EFFECTIVE.${supersededIds.size > 0 ? ' Prior revision marked SUPERSEDED.' : ''}`
+            : `SOP ${sop.sopNumber} v${sop.version} advanced to ${nextStage.replace(/_/g, ' ')}.`,
         result: updated,
       };
     }
@@ -4084,8 +4408,8 @@ function runErpMutationSwitch(params: {
       requirePriv(user, 'qm', 'approve');
       const target = db.changeControls.find((c) => c.id === payload.ccfId && c.organisation_id === orgId);
       if (!target) throw new BadRequestError('Change Control record not found.');
-      if (target.status === 'QA_APPROVED') {
-        throw new BadRequestError(`Change Control ${target.ccfNumber} is already QA approved.`);
+      if (target.status === 'QA_APPROVED' || target.status === 'CLOSED') {
+        throw new BadRequestError(`Change Control ${target.ccfNumber} is already ${target.status}.`);
       }
       assertMakerChecker(user, { createdByUserId: target.createdByUserId }, target.ccfNumber);
       const nowIso = new Date().toISOString();
@@ -4112,6 +4436,99 @@ function runErpMutationSwitch(params: {
           }),
         },
         message: 'Change Control approved by QA.',
+      };
+    }
+
+    case 'advanceChangeControl': {
+      const target = db.changeControls.find((c) => c.id === payload.ccfId && c.organisation_id === orgId);
+      if (!target) throw new BadRequestError('Change Control record not found.');
+      const nextStatus = String(payload.nextStatus || '').toUpperCase();
+      const nowIso = new Date().toISOString();
+      let patch: Partial<ChangeControlRecord> = { status: nextStatus as ChangeControlRecord['status'] };
+
+      if (nextStatus === 'CFT_ASSIGNED') {
+        requirePriv(user, 'qm', 'edit');
+        const members = Array.isArray(payload.cftMembers) ? payload.cftMembers : [];
+        if (members.length === 0) throw new BadRequestError('Assign at least one Cross-Functional Team (CFT) member.');
+        patch = {
+          status: 'CFT_ASSIGNED',
+          cftMembers: members.map((m: Record<string, unknown>) => ({
+            employeeId: m.employeeId ? String(m.employeeId) : undefined,
+            empCode: m.empCode ? String(m.empCode) : undefined,
+            name: String(m.name || '').trim(),
+            department: String(m.department || '').trim(),
+            role: String(m.role || 'CFT Reviewer').trim(),
+            comment: m.comment ? String(m.comment) : undefined,
+            reviewedAt: nowIso,
+          })),
+        };
+      } else if (nextStatus === 'IMPACT_ASSESSED') {
+        requirePriv(user, 'qm', 'edit');
+        const impactAssessment = String(payload.impactAssessment || '').trim();
+        if (!impactAssessment) throw new BadRequestError('Documented impact assessment is required.');
+        patch = { status: 'IMPACT_ASSESSED', impactAssessment, impactAssessedBy: user.name, impactAssessedAt: nowIso };
+      } else if (nextStatus === 'QA_APPROVED') {
+        requirePriv(user, 'qm', 'approve');
+        assertMakerChecker(user, { createdByUserId: target.createdByUserId }, target.ccfNumber);
+        patch = { status: 'QA_APPROVED', qaApprovedBy: user.name, qaApprovedAt: nowIso };
+      } else if (nextStatus === 'IMPLEMENTED') {
+        requirePriv(user, 'qm', 'edit');
+        const impl = String(payload.implementationSummary || '').trim();
+        if (!impl) throw new BadRequestError('Implementation summary is required.');
+        const linkedSop = payload.linkedSopId
+          ? db.sops.find((s) => s.id === payload.linkedSopId && s.organisation_id === orgId)
+          : undefined;
+        patch = {
+          status: 'IMPLEMENTED',
+          implementationSummary: impl,
+          implementedBy: user.name,
+          implementedAt: nowIso,
+          linkedSopId: linkedSop?.id ?? target.linkedSopId,
+          linkedSopNumber: linkedSop?.sopNumber ?? target.linkedSopNumber,
+          linkedTrainingNos: Array.isArray(payload.linkedTrainingNos)
+            ? payload.linkedTrainingNos.map(String)
+            : target.linkedTrainingNos,
+        };
+      } else if (nextStatus === 'EFFECTIVENESS_VERIFIED') {
+        requirePriv(user, 'qm', 'approve');
+        const ev = String(payload.effectivenessVerification || '').trim();
+        if (!ev) throw new BadRequestError('Effectiveness verification summary is required.');
+        patch = {
+          status: 'EFFECTIVENESS_VERIFIED',
+          effectivenessVerification: ev,
+          effectivenessVerifiedBy: user.name,
+          effectivenessVerifiedAt: nowIso,
+        };
+      } else if (nextStatus === 'CLOSED') {
+        requirePriv(user, 'qm', 'approve');
+        if (target.status !== 'EFFECTIVENESS_VERIFIED' && target.status !== 'IMPLEMENTED') {
+          throw new BadRequestError('Change Control must be IMPLEMENTED / EFFECTIVENESS_VERIFIED before closure.');
+        }
+        patch = { status: 'CLOSED', closedBy: user.name, closedAt: nowIso };
+      } else if (nextStatus === 'REJECTED') {
+        requirePriv(user, 'qm', 'approve');
+        patch = { status: 'REJECTED' };
+      } else {
+        throw new BadRequestError(`Unsupported Change Control stage: ${nextStatus}`);
+      }
+
+      const updated = { ...target, ...patch };
+      return {
+        db: {
+          ...db,
+          changeControls: db.changeControls.map((c) => (c.id === target.id ? updated : c)),
+          auditLogs: appendServerAudit(db, user, orgId, {
+            module: 'QMS (Change Control)',
+            action: nextStatus === 'QA_APPROVED' || nextStatus === 'CLOSED' ? 'APPROVE' : nextStatus === 'REJECTED' ? 'REJECT' : 'UPDATE',
+            recordRef: target.ccfNumber,
+            oldValue: target.status,
+            newValue: nextStatus,
+            makerUserId: target.createdByUserId,
+            checkerUserId: user.id,
+          }),
+        },
+        message: `Change Control ${target.ccfNumber} transitioned to ${nextStatus.replace(/_/g, ' ')}.`,
+        result: updated,
       };
     }
 
@@ -5104,11 +5521,16 @@ function runErpMutationSwitch(params: {
 
       const payableDays = Math.max(1, Math.min(31, Number(payload.payableDays || 22)));
       const leaveEncashmentDays = Math.max(0, Number(payload.leaveEncashmentDays || 6));
-      const monthlyGross = emp.basicSalary + emp.hra + emp.allowances;
+      const basicSalary = Number(emp.basicSalary || 0);
+      const hra = Number(emp.hra || 0);
+      const allowances = Number(emp.allowances || 0);
+      const pfPct = Number(emp.pfDeductionPct || 0);
+      const taxDed = Number(emp.taxDeduction || 0);
+      const monthlyGross = basicSalary + hra + allowances;
       const salaryPayable = Math.round((monthlyGross * payableDays) / 26);
-      const leaveEncashmentAmount = Math.round((emp.basicSalary / 26) * leaveEncashmentDays);
-      const statutoryDeductions = Math.round((emp.basicSalary * emp.pfDeductionPct) / 100) + emp.taxDeduction;
-      const recoveryDeductions = exitCase.clearances.reduce((s, c) => s + c.recoveryAmount, 0);
+      const leaveEncashmentAmount = Math.round((basicSalary / 26) * leaveEncashmentDays);
+      const statutoryDeductions = Math.round((basicSalary * pfPct) / 100) + taxDed;
+      const recoveryDeductions = exitCase.clearances.reduce((s, c) => s + Number(c.recoveryAmount || 0), 0);
       const netFnfPayable = Math.max(
         0,
         salaryPayable + leaveEncashmentAmount - statutoryDeductions - recoveryDeductions
@@ -5116,19 +5538,37 @@ function runErpMutationSwitch(params: {
       const settlementNo = `FNF-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 890)}`;
       const jvNo = `JV-${new Date().getFullYear()}-${Math.floor(8100 + Math.random() * 1800)}`;
 
-      const glFnf: GlJournalEntry = {
+      const postingDate = new Date().toISOString().slice(0, 10);
+      const glFnfDebit: GlJournalEntry = {
         id: makeId('gl'),
         organisation_id: orgId,
         entryNumber: jvNo,
-        postingDate: new Date().toISOString().slice(0, 10),
+        postingDate,
         accountCode: '530450',
-        accountName: `Full & Final Exit Settlement (${emp.empCode})`,
+        accountName: `Full & Final Exit Settlement Expense (${emp.empCode})`,
         costCenterCode: 'CC-HR-01',
         debit: netFnfPayable,
         credit: 0,
         narration: `${settlementNo} for ${emp.name} (${exitCase.exitNo})`,
         sourceModule: 'PAYROLL',
       };
+      const glFnfCredit: GlJournalEntry = {
+        id: makeId('gl'),
+        organisation_id: orgId,
+        entryNumber: jvNo,
+        postingDate,
+        accountCode: '210550',
+        accountName: `Full & Final Settlement Payable (${emp.empCode})`,
+        costCenterCode: 'CC-HR-01',
+        debit: 0,
+        credit: netFnfPayable,
+        narration: `Payable liability for ${settlementNo} (${exitCase.exitNo})`,
+        sourceModule: 'PAYROLL',
+      };
+
+      const pendingTrainings = (db.trainingRecords ?? []).filter(
+        (t) => t.organisation_id === orgId && (t.employeeId === emp.id || t.empCode === emp.empCode) && t.result === 'PENDING'
+      ).length;
 
       // Automatic login deactivation upon final exit approval (preserving historical records)
       let deactivatedCount = 0;
@@ -5172,7 +5612,7 @@ function runErpMutationSwitch(params: {
                 }
               : x
           ),
-          glEntries: [glFnf, ...db.glEntries],
+          glEntries: [glFnfDebit, glFnfCredit, ...db.glEntries],
           costCenters: db.costCenters.map((c) =>
             c.code === 'CC-HR-01' && c.organisation_id === orgId
               ? { ...c, actualSpend: c.actualSpend + netFnfPayable }
@@ -5182,8 +5622,8 @@ function runErpMutationSwitch(params: {
             module: 'SAP HCM Exit -> FI',
             action: 'EXIT_SETTLEMENT',
             recordRef: settlementNo,
-            oldValue: `${exitCase.exitNo} READY_FOR_FNF`,
-            newValue: `Offboarded ${emp.empCode} · Net F&F ₹${netFnfPayable.toLocaleString('en-IN')} (${jvNo})${deactivatedCount > 0 ? ' · ERP Login Deactivated' : ''}`,
+            oldValue: `${exitCase.exitNo} READY_FOR_FNF (${emp.empCode} ON_NOTICE)`,
+            newValue: `OFFBOARDED · Balanced ${jvNo} (DR=CR=₹${netFnfPayable.toLocaleString('en-IN')}) · Accounts suspended: ${deactivatedCount} · Pending trainings reviewed: ${pendingTrainings}`,
           }),
         },
         message: `F&F Settlement ${settlementNo} generated (Net ₹${netFnfPayable.toLocaleString('en-IN')}) & posted to SAP FI (${jvNo}).${deactivatedCount > 0 ? ' Linked ERP login deactivated.' : ''}`,
@@ -5713,28 +6153,161 @@ function runErpMutationSwitch(params: {
       };
     }
 
-    // ---------------- DEDICATED EMPLOYEE TRAINING (GMP / PHARMA) ----------------
+    // ---------------- DEDICATED EMPLOYEE TRAINING (GMP / PHARMA) — ZERO FALLBACKS ----------------
     case 'createTrainingRecord': {
       requirePriv(user, 'training', 'add');
-      const trainingNo = `TRN-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 890)}`;
+      const requestedEmpId = String(payload.employeeId || '').trim();
+      const requestedEmpCode = String(payload.empCode || '').trim();
+      if (!requestedEmpId && !requestedEmpCode) {
+        throw new BadRequestError('Select Employee – Mandatory. Blank employee training assignments are not permitted.');
+      }
+
+      const emp = db.employees.find(
+        (e) =>
+          e.organisation_id === orgId &&
+          ((requestedEmpId && e.id === requestedEmpId) ||
+            (requestedEmpCode && e.empCode.toUpperCase() === requestedEmpCode.toUpperCase()))
+      );
+      if (!emp) {
+        throw new BadRequestError(
+          `Employee "${requestedEmpCode || requestedEmpId}" was not found in the authenticated organisation HR Master.`
+        );
+      }
+      if (emp.status !== 'ACTIVE') {
+        throw new BadRequestError(
+          `Employee ${emp.empCode} (${emp.name}) is ${emp.status} and is not eligible for new training assignments.`
+        );
+      }
+      const requestedPlant = String(payload.plantCode || '').trim();
+      if (requestedPlant && emp.plantCode && emp.plantCode.toUpperCase() !== requestedPlant.toUpperCase()) {
+        throw new BadRequestError(
+          `Employee ${emp.empCode} belongs to plant "${emp.plantCode}" and cannot be assigned under plant "${requestedPlant}".`
+        );
+      }
+
+      const category = (String(payload.category || 'GMP').trim().toUpperCase()) as EmployeeTrainingRecord['category'];
+      const trainingType = (String(payload.trainingType || 'INDUCTION').trim().toUpperCase()) as EmployeeTrainingRecord['trainingType'];
+      const allowedCategories = new Set(['SOP', 'GMP', 'SAFETY', 'ROLE_SPECIFIC']);
+      if (!allowedCategories.has(category)) {
+        throw new BadRequestError(`Invalid training category: ${category}`);
+      }
+
+      let linkedSop: SopDocument | undefined;
+      let resolvedTopic = String(payload.topicTitle || '').trim();
+      let resolvedSopRef: string | undefined;
+      let resolvedSopVersion: string | undefined;
+      let resolvedSopDocId: string | undefined;
+      let resolvedSopChecksum: string | undefined;
+
+      if (category === 'SOP') {
+        const reqSopId = String(payload.sopId || '').trim();
+        const reqSopRef = String(payload.sopRef || '').trim();
+        if (!reqSopId && !reqSopRef) {
+          throw new BadRequestError('SOP selection is mandatory when Training Category is SOP.');
+        }
+        linkedSop = db.sops.find(
+          (s) =>
+            s.organisation_id === orgId &&
+            ((reqSopId && s.id === reqSopId) ||
+              (reqSopRef && s.sopNumber.toUpperCase() === reqSopRef.toUpperCase() && s.status === 'EFFECTIVE'))
+        );
+        if (!linkedSop) {
+          throw new BadRequestError(`Referenced SOP "${reqSopRef || reqSopId}" was not found or is not EFFECTIVE in EDMS.`);
+        }
+        if (linkedSop.status !== 'EFFECTIVE') {
+          throw new BadRequestError(
+            `SOP ${linkedSop.sopNumber} v${linkedSop.version} is ${linkedSop.status}. Only EFFECTIVE SOPs can be assigned for training.`
+          );
+        }
+        const hasDoc = Boolean(
+          linkedSop.sopDocxId &&
+            (db.documents ?? []).some(
+              (d) => d.id === linkedSop!.sopDocxId && d.organisation_id === orgId && d.status === 'ACTIVE'
+            )
+        );
+        const ac = linkedSop.authoredContent;
+        const hasAuthored = Boolean(ac?.purpose?.trim() && ac?.scope?.trim() && ac?.procedure?.trim());
+        if (!hasDoc && !hasAuthored) {
+          throw new BadRequestError(
+            `SOP ${linkedSop.sopNumber} v${linkedSop.version} has no retrievable document or authored procedure content and cannot be assigned.`
+          );
+        }
+        resolvedTopic = linkedSop.title;
+        resolvedSopRef = linkedSop.sopNumber;
+        resolvedSopVersion = linkedSop.version;
+        resolvedSopDocId = linkedSop.sopDocxId;
+        resolvedSopChecksum = linkedSop.sopDocumentChecksum;
+      } else {
+        if (!resolvedTopic && !String(payload.courseCode || '').trim()) {
+          throw new BadRequestError('Topic Title or Course Code is mandatory for non-SOP training.');
+        }
+        if (payload.sopRef && String(payload.sopRef).trim()) {
+          throw new BadRequestError('For non-SOP training, do not attach an ad-hoc SOP reference. Use Category = SOP or a Training Course Code.');
+        }
+      }
+
+      // Prevent duplicate assignment for same employee + same SOP revision (or same topic)
+      const duplicateAssignment = (db.trainingRecords ?? []).find((t) => {
+        if (t.organisation_id !== orgId) return false;
+        const sameEmp = t.employeeId === emp.id || t.empCode.toUpperCase() === emp.empCode.toUpperCase();
+        if (!sameEmp) return false;
+        if (linkedSop) {
+          return (
+            (t.sopId === linkedSop.id ||
+              (t.sopRef?.toUpperCase() === linkedSop.sopNumber.toUpperCase() && t.sopVersion === linkedSop.version)) &&
+            t.result !== 'FAIL'
+          );
+        }
+        return t.category === category && t.topicTitle.toLowerCase() === resolvedTopic.toLowerCase() && t.result === 'PENDING';
+      });
+      if (duplicateAssignment) {
+        throw new ConflictError(
+          `Employee ${emp.empCode} is already assigned ${linkedSop ? `${linkedSop.sopNumber} v${linkedSop.version}` : `"${resolvedTopic}"`} (${duplicateAssignment.trainingNo}).`
+        );
+      }
+
+      // Authoritative trainer verification
+      const trainerName = String(payload.trainerName || '').trim();
+      const trainerEmpId = String(payload.trainerEmployeeId || '').trim();
+      let resolvedTrainerName = trainerName;
+      if (trainerEmpId) {
+        const trainerEmp = db.employees.find((e) => e.id === trainerEmpId && e.organisation_id === orgId && e.status === 'ACTIVE');
+        if (!trainerEmp) throw new BadRequestError('Selected trainer must be an ACTIVE employee in the same organisation.');
+        resolvedTrainerName = `${trainerEmp.name} (${trainerEmp.empCode})`;
+      }
+      if (!resolvedTrainerName) {
+        throw new BadRequestError('Authorized trainer selection or name is mandatory.');
+      }
+
+      const trainingNo = `TRN-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 8999)}`;
       const item: EmployeeTrainingRecord = {
         id: makeId('trn'),
         organisation_id: orgId,
         trainingNo,
-        empCode: String(payload.empCode || ''),
-        empName: String(payload.empName || 'Employee'),
-        department: String(payload.department || 'Production'),
-        category: payload.category || 'GMP',
-        trainingType: payload.trainingType || 'INDUCTION',
-        topicTitle: String(payload.topicTitle || 'SOP & GMP Refresher'),
-        sopRef: payload.sopRef ? String(payload.sopRef) : undefined,
-        trainerName: String(payload.trainerName || user.name),
+        employeeId: emp.id,
+        empCode: emp.empCode,
+        empName: emp.name,
+        department: emp.department,
+        designation: emp.designation,
+        plantCode: emp.plantCode,
+        category,
+        trainingType,
+        topicTitle: resolvedTopic,
+        courseCode: payload.courseCode ? String(payload.courseCode).trim() : undefined,
+        sopId: linkedSop?.id,
+        sopRef: resolvedSopRef,
+        sopVersion: resolvedSopVersion,
+        sopDocumentId: resolvedSopDocId,
+        sopChecksum: resolvedSopChecksum,
+        trainerName: resolvedTrainerName,
         scheduledDate: String(payload.scheduledDate || new Date().toISOString().slice(0, 10)),
         dueDate: String(payload.dueDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)),
-        passScorePct: Number(payload.passScorePct ?? 80),
+        passScorePct: linkedSop?.passingScorePercent ?? Math.max(50, Math.min(100, Number(payload.passScorePct ?? 80))),
+        minReadMinutes: Math.max(1, Math.min(120, Number(payload.minReadMinutes ?? 5))),
+        minReadingSeconds: linkedSop?.minReadingSeconds ?? Math.max(60, Math.min(7200, Number(payload.minReadMinutes ?? 5) * 60)),
         result: 'PENDING',
         mandatory: Boolean(payload.mandatory ?? true),
-        remarks: payload.remarks ? String(payload.remarks) : undefined,
+        remarks: payload.remarks ? String(payload.remarks).trim() : undefined,
       };
       return {
         db: {
@@ -5745,10 +6318,112 @@ function runErpMutationSwitch(params: {
             action: 'CREATE',
             recordRef: trainingNo,
             oldValue: 'None',
-            newValue: `${item.empName} · ${item.category} (${item.trainingType}) · ${item.topicTitle}`,
+            newValue: `${emp.empCode} (${emp.name}, ${emp.department}) · ${category}${resolvedSopRef ? ` ${resolvedSopRef} v${resolvedSopVersion}` : ''} · Trainer: ${resolvedTrainerName}`,
           }),
         },
-        message: `Training assignment ${trainingNo} created for ${item.empName}.`,
+        message: `Training assignment ${trainingNo} created for ${emp.name} (${emp.empCode}).`,
+        result: item,
+      };
+    }
+
+    case 'bulkAssignTraining': {
+      requirePriv(user, 'training', 'add');
+      const empIds: string[] = Array.isArray(payload.employeeIds) ? payload.employeeIds.map(String) : [];
+      if (empIds.length === 0) throw new BadRequestError('Select at least one employee for bulk training assignment.');
+      const category = String(payload.category || 'GMP').trim().toUpperCase() as EmployeeTrainingRecord['category'];
+      const trainingType = String(payload.trainingType || 'INDUCTION').trim().toUpperCase() as EmployeeTrainingRecord['trainingType'];
+      const trainerName = String(payload.trainerName || user.name).trim();
+      const linkedSop =
+        category === 'SOP'
+          ? db.sops.find((s) => s.id === payload.sopId && s.organisation_id === orgId && s.status === 'EFFECTIVE')
+          : undefined;
+      if (category === 'SOP' && !linkedSop) {
+        throw new BadRequestError('An EFFECTIVE SOP must be selected for bulk SOP training assignment.');
+      }
+      if (category === 'SOP' && linkedSop) {
+        const hasDoc = Boolean(
+          linkedSop.sopDocxId &&
+            (db.documents ?? []).some((d) => d.id === linkedSop.sopDocxId && d.organisation_id === orgId && d.status === 'ACTIVE')
+        );
+        const ac = linkedSop.authoredContent;
+        const hasAuthored = Boolean(ac?.purpose?.trim() && ac?.scope?.trim() && ac?.procedure?.trim());
+        if (!hasDoc && !hasAuthored) {
+          throw new BadRequestError(`SOP ${linkedSop.sopNumber} v${linkedSop.version} has no retrievable document or authored content.`);
+        }
+      }
+      const topicTitle = linkedSop ? linkedSop.title : String(payload.topicTitle || '').trim();
+      if (!topicTitle) throw new BadRequestError('Topic Title is required.');
+
+      const assigned: EmployeeTrainingRecord[] = [];
+      const rejected: Array<{ employeeId: string; reason: string }> = [];
+      let workingRecords = [...(db.trainingRecords ?? [])];
+      for (const empId of empIds) {
+        const emp = db.employees.find((e) => e.id === empId && e.organisation_id === orgId);
+        if (!emp) {
+          rejected.push({ employeeId: empId, reason: 'Not found in organisation HR Master' });
+          continue;
+        }
+        if (emp.status !== 'ACTIVE') {
+          rejected.push({ employeeId: emp.empCode, reason: `Ineligible status: ${emp.status}` });
+          continue;
+        }
+        const dup = workingRecords.some(
+          (t) =>
+            t.organisation_id === orgId &&
+            (t.employeeId === emp.id || t.empCode === emp.empCode) &&
+            (linkedSop ? t.sopId === linkedSop.id || (t.sopRef === linkedSop.sopNumber && t.sopVersion === linkedSop.version) : t.topicTitle === topicTitle && t.result === 'PENDING')
+        );
+        if (dup) {
+          rejected.push({ employeeId: emp.empCode, reason: 'Already assigned this revision/topic' });
+          continue;
+        }
+        const trn: EmployeeTrainingRecord = {
+          id: makeId('trn'),
+          organisation_id: orgId,
+          trainingNo: `TRN-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 8999)}`,
+          employeeId: emp.id,
+          empCode: emp.empCode,
+          empName: emp.name,
+          department: emp.department,
+          designation: emp.designation,
+          plantCode: emp.plantCode,
+          category,
+          trainingType,
+          topicTitle,
+          sopId: linkedSop?.id,
+          sopRef: linkedSop?.sopNumber,
+          sopVersion: linkedSop?.version,
+          sopDocumentId: linkedSop?.sopDocxId,
+          sopChecksum: linkedSop?.sopDocumentChecksum,
+          trainerName,
+          scheduledDate: String(payload.scheduledDate || new Date().toISOString().slice(0, 10)),
+          dueDate: String(payload.dueDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)),
+          passScorePct: linkedSop?.passingScorePercent ?? Number(payload.passScorePct ?? 80),
+          minReadMinutes: 5,
+          minReadingSeconds: linkedSop?.minReadingSeconds ?? 300,
+          result: 'PENDING',
+          mandatory: Boolean(payload.mandatory ?? true),
+        };
+        assigned.push(trn);
+        workingRecords = [trn, ...workingRecords];
+      }
+      if (assigned.length === 0) {
+        throw new BadRequestError(`No eligible employees could be assigned. Reasons: ${rejected.map((r) => `${r.employeeId}: ${r.reason}`).join('; ')}`);
+      }
+      return {
+        db: {
+          ...db,
+          trainingRecords: workingRecords,
+          auditLogs: appendServerAudit(db, user, orgId, {
+            module: 'Training (GMP Bulk)',
+            action: 'CREATE',
+            recordRef: linkedSop ? `${linkedSop.sopNumber} v${linkedSop.version}` : topicTitle,
+            oldValue: 'None',
+            newValue: `Bulk assigned: ${assigned.length}, Excluded: ${rejected.length}`,
+          }),
+        },
+        message: `Assigned ${assigned.length} eligible employee(s); excluded ${rejected.length} ineligible/duplicate employee(s).`,
+        result: { assignedCount: assigned.length, rejected },
       };
     }
 
@@ -5759,7 +6434,18 @@ function runErpMutationSwitch(params: {
       const score = Math.max(0, Math.min(100, Number(payload.assessmentScore ?? 0)));
       const passCut = target.passScorePct ?? 80;
       const result: EmployeeTrainingRecord['result'] = score >= passCut ? 'PASS' : 'FAIL';
-      const completionDate = String(payload.completionDate || new Date().toISOString().slice(0, 10));
+      const nowIso = new Date().toISOString();
+      const readCompleted = Boolean(payload.sopScrolledCompleted ?? target.sopScrolledCompleted);
+      const ackedAt = payload.sopAcknowledgedAt || target.sopAcknowledgedAt;
+      const hasTrainerVerifyOverride = Boolean(payload.trainerVerified) && (isSuperAdminOrRoot(user) || checkUserPrivilege(user, 'training', 'approve') || checkUserPrivilege(user, 'qm', 'approve'));
+
+      if (result === 'PASS' && target.category === 'SOP' && !readCompleted && !ackedAt && !hasTrainerVerifyOverride) {
+        throw new BadRequestError(
+          'Employee cannot be qualified for SOP training without completing controlled document reading & acknowledgement (or authorized trainer verification).'
+        );
+      }
+
+      const completionDate = String(payload.completionDate || nowIso.slice(0, 10));
       const retrainingDueDate =
         result === 'PASS'
           ? String(
@@ -5767,7 +6453,6 @@ function runErpMutationSwitch(params: {
                 new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10)
             )
           : target.retrainingDueDate;
-      const nowIso = new Date().toISOString();
       return {
         db: {
           ...db,
@@ -5779,13 +6464,16 @@ function runErpMutationSwitch(params: {
                   quizScorePct: Number.isFinite(Number(payload.quizScorePct)) ? Number(payload.quizScorePct) : score,
                   completionDate,
                   result,
-                  certificateDocRef: payload.certificateDocRef || t.certificateDocRef || `CERT-${target.trainingNo}`,
+                  certificateDocRef: result === 'PASS' ? payload.certificateDocRef || t.certificateDocRef || `CERT-${target.trainingNo}` : t.certificateDocRef,
                   loggedReadSeconds: Number.isFinite(Number(payload.loggedReadSeconds))
                     ? Number(payload.loggedReadSeconds)
                     : t.loggedReadSeconds,
-                  sopScrolledCompleted: Boolean(payload.sopScrolledCompleted ?? t.sopScrolledCompleted),
-                  sopAcknowledgedAt: payload.sopAcknowledgedAt || nowIso,
+                  sopScrolledCompleted: readCompleted,
+                  sopAcknowledgedAt: ackedAt || (readCompleted ? nowIso : undefined),
                   digitalSignatureBy: payload.digitalSignatureBy ? String(payload.digitalSignatureBy) : user.name,
+                  qualifiedAt: result === 'PASS' ? nowIso : undefined,
+                  qualifiedByTrainerId: result === 'PASS' ? user.id : undefined,
+                  qualifiedByTrainerName: result === 'PASS' ? user.name : undefined,
                   retrainingDueDate,
                   remarks: payload.remarks ?? t.remarks,
                 }
@@ -5796,7 +6484,7 @@ function runErpMutationSwitch(params: {
             action: 'UPDATE',
             recordRef: target.trainingNo,
             oldValue: target.result,
-            newValue: `${result} (Score: ${score}% vs Pass ${passCut}% · Read: ${Math.round(Number(payload.loggedReadSeconds ?? 0) / 60)}m · Sign: ${payload.digitalSignatureBy || user.name})`,
+            newValue: `${result} (Score: ${score}% vs Pass ${passCut}% · Read: ${Math.round(Number(payload.loggedReadSeconds ?? target.loggedReadSeconds ?? 0) / 60)}m · Sign: ${payload.digitalSignatureBy || user.name})`,
           }),
         },
         message: `Training ${target.trainingNo} evaluated: ${result} (${score}%).`,

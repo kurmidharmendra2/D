@@ -139,7 +139,7 @@ import {
   withLoginLock,
   type SessionClaims,
 } from './erpStore.ts';
-import { BadRequestError, ForbiddenError, executeServerErpMutation } from './erpMutations.ts';
+import { BadRequestError, ConflictError, ForbiddenError, executeServerErpMutation } from './erpMutations.ts';
 import { buildP2pBackboneReport } from './p2pBackbone.ts';
 import {
   buildBatchGenealogy,
@@ -209,6 +209,84 @@ function getAudioAi(): GoogleGenAI | null {
   }
   return cachedAudioAi;
 }
+
+export const computeSha256Hex = (buf: Buffer): string =>
+  crypto.createHash('sha256').update(buf).digest('hex');
+
+export const isValidPdfBuffer = (buf: Buffer): boolean => {
+  if (buf.length < 16) return false;
+  const header = buf.subarray(0, 8).toString('latin1');
+  if (!header.startsWith('%PDF-')) return false;
+  const tail = buf.subarray(Math.max(0, buf.length - 1024)).toString('latin1');
+  return tail.includes('%%EOF');
+};
+
+export const isValidDocxBuffer = (buf: Buffer): boolean => {
+  if (buf.length < 22) return false;
+  if (buf[0] !== 0x50 || buf[1] !== 0x4b || buf[2] !== 0x03 || buf[3] !== 0x04) return false;
+  const latin = buf.toString('latin1');
+  return latin.includes('[Content_Types].xml') && latin.includes('word/');
+};
+
+const ALLOWED_SAFE_HTML_TAGS = new Set([
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'div', 'span',
+  'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup', 'br', 'hr',
+  'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+  'blockquote', 'pre', 'code', 'img', 'a', 'caption', 'colgroup', 'col',
+]);
+
+export const sanitizeDocxHtml = (rawHtml: string): string => {
+  let clean = rawHtml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|iframe|object|embed|svg|math|form|input|button|textarea|select)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|style|iframe|object|embed|svg|math|form|input|button|textarea|select|meta|link|base)[^>]*\/?>/gi, '');
+
+  clean = clean.replace(/<\/?([a-zA-Z0-9-]+)([^>]*)>/g, (full, rawTag: string, rawAttrs: string) => {
+    const tag = String(rawTag).toLowerCase();
+    if (!ALLOWED_SAFE_HTML_TAGS.has(tag)) return '';
+    if (full.startsWith('</')) return `</${tag}>`;
+
+    const safeAttrs: string[] = [];
+    const attrRegex = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+    let m: RegExpExecArray | null;
+    while ((m = attrRegex.exec(rawAttrs)) !== null) {
+      const attrName = m[1].toLowerCase();
+      const attrVal = (m[2] ?? m[3] ?? m[4] ?? '').trim();
+      if (attrName.startsWith('on')) continue;
+      if (tag === 'img' && attrName === 'src') {
+        if (/^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(attrVal)) {
+          safeAttrs.push(`src="${attrVal.replace(/"/g, '')}"`);
+        }
+        continue;
+      }
+      if (tag === 'img' && (attrName === 'alt' || attrName === 'title')) {
+        safeAttrs.push(`${attrName}="${attrVal.replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`);
+        continue;
+      }
+      if (tag === 'a' && attrName === 'href') {
+        if (/^https?:\/\//i.test(attrVal) || attrVal.startsWith('#')) {
+          safeAttrs.push(`href="${attrVal.replace(/"/g, '&quot;')}"`);
+          if (/^https?:\/\//i.test(attrVal)) {
+            safeAttrs.push('rel="noopener noreferrer"');
+            safeAttrs.push('target="_blank"');
+          }
+        }
+        continue;
+      }
+      if ((tag === 'td' || tag === 'th') && (attrName === 'colspan' || attrName === 'rowspan')) {
+        const n = Number(attrVal);
+        if (Number.isInteger(n) && n >= 1 && n <= 50) safeAttrs.push(`${attrName}="${n}"`);
+        continue;
+      }
+      if (attrName === 'id' && /^[a-zA-Z0-9_-]{1,64}$/.test(attrVal)) {
+        safeAttrs.push(`id="${attrVal}"`);
+      }
+    }
+    const selfClose = tag === 'br' || tag === 'hr' || tag === 'img' || tag === 'col';
+    return `<${tag}${safeAttrs.length ? ` ${safeAttrs.join(' ')}` : ''}${selfClose ? ' /' : ''}>`;
+  });
+  return clean;
+};
 
 function normalizeIdentifier(raw: string): { channel: 'EMAIL' | 'MOBILE'; value: string } | null {
   const trimmed = raw.trim();
@@ -2940,6 +3018,10 @@ export function createErpRouter(): express.Router {
     res.json({ ok: true, documents, auditLogs });
   });
 
+  const MAX_SOP_BYTES = 10 * 1024 * 1024; // 10MB for controlled PDF/DOCX SOPs
+  const PDF_MIME = 'application/pdf';
+  const DOCX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
   router.post('/erp/documents', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.isGuest) {
@@ -2950,7 +3032,7 @@ export function createErpRouter(): express.Router {
     const moduleKey = String(req.body?.module || 'general').trim();
     const recordRef = String(req.body?.recordRef || '').trim();
     const fileName = path.basename(String(req.body?.fileName || '').trim());
-    const mimeType = String(req.body?.mimeType || '').trim();
+    const mimeType = String(req.body?.mimeType || '').trim().toLowerCase();
     const base64Data = String(req.body?.base64Data || '').trim();
     const remarks = String(req.body?.remarks || 'Attached supporting compliance document').trim();
     const replaceDocId = req.body?.replaceDocId ? String(req.body.replaceDocId) : undefined;
@@ -2959,13 +3041,42 @@ export function createErpRouter(): express.Router {
       res.status(400).json({ ok: false, error: 'Record reference, file name, and file content are required.' });
       return;
     }
-    const isDocxOnly = moduleKey === 'sop_docx' || req.body?.docxOnly === true;
-    const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-    if (isDocxOnly) {
-      if (!fileName.toLowerCase().endsWith('.docx') || (mimeType && mimeType !== DOCX_MIME)) {
+    const lowerName = fileName.toLowerCase();
+    const isSopUpload =
+      moduleKey === 'sop_docx' ||
+      moduleKey === 'sop_doc' ||
+      req.body?.sopDocument === true ||
+      req.body?.docxOnly === true;
+
+    const isPdfExt = lowerName.endsWith('.pdf');
+    const isDocxExt = lowerName.endsWith('.docx');
+
+    if (isSopUpload) {
+      if (req.body?.docxOnly === true && !isDocxExt) {
         res.status(400).json({
           ok: false,
-          error: 'Only Microsoft Word (.docx) format files are permitted for SOPs and Annexures. Please use the predefined .docx template.',
+          error: 'Only Microsoft Word (.docx) format files are permitted for this template upload.',
+        });
+        return;
+      }
+      if (!isDocxExt && !isPdfExt) {
+        res.status(400).json({
+          ok: false,
+          error: 'Only authorized PDF (.pdf) and Microsoft Word (.docx) files are permitted for controlled SOPs and Annexures.',
+        });
+        return;
+      }
+      if (isDocxExt && mimeType && mimeType !== DOCX_MIME_TYPE) {
+        res.status(400).json({
+          ok: false,
+          error: `MIME type mismatch for .docx file (received "${mimeType}").`,
+        });
+        return;
+      }
+      if (isPdfExt && mimeType && mimeType !== PDF_MIME) {
+        res.status(400).json({
+          ok: false,
+          error: `MIME type mismatch for .pdf file (received "${mimeType}").`,
         });
         return;
       }
@@ -2976,20 +3087,44 @@ export function createErpRouter(): express.Router {
       });
       return;
     }
+
     const cleanBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
     const buffer = Buffer.from(cleanBase64, 'base64');
-    if (buffer.length === 0 || buffer.length > MAX_ATTACHMENT_BYTES) {
-      res.status(400).json({ ok: false, error: 'File must be between 1 byte and 5 MB.' });
-      return;
-    }
-    // Verify ZIP/OOXML magic signature (PK\x03\x04) for .docx uploads to prevent disguised files
-    if (isDocxOnly && (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04)) {
+    const maxBytes = isSopUpload ? MAX_SOP_BYTES : MAX_ATTACHMENT_BYTES;
+    if (buffer.length === 0 || buffer.length > maxBytes) {
       res.status(400).json({
         ok: false,
-        error: 'Invalid .docx file content. File must be a genuine Microsoft Word (.docx) document.',
+        error: `File must be between 1 byte and ${Math.round(maxBytes / (1024 * 1024))} MB.`,
       });
       return;
     }
+
+    // Strict binary file-signature validation for PDF and DOCX uploads
+    let signatureVerified = true;
+    if (isDocxExt || mimeType === DOCX_MIME_TYPE) {
+      if (!isValidDocxBuffer(buffer)) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_DOCX_SIGNATURE',
+          error: 'Invalid or corrupt .docx file signature. File must be a genuine OOXML Microsoft Word (.docx) document.',
+        });
+        return;
+      }
+    } else if (isPdfExt || mimeType === PDF_MIME) {
+      if (!isValidPdfBuffer(buffer)) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_PDF_SIGNATURE',
+          error: 'Invalid or corrupt .pdf file signature. File must start with %PDF- and contain a valid PDF trailer (%%EOF).',
+        });
+        return;
+      }
+    } else {
+      signatureVerified = false;
+    }
+
+    const sha256Checksum = computeSha256Hex(buffer);
+    const resolvedMime = isPdfExt ? PDF_MIME : isDocxExt ? DOCX_MIME_TYPE : mimeType || 'application/octet-stream';
 
     const db = getErpStoreSync();
     const prevDoc = replaceDocId
@@ -3001,6 +3136,11 @@ export function createErpRouter(): express.Router {
     fs.mkdirSync(orgFolder, { recursive: true });
     const storageKey = `${safePathSegment(effectiveOrgId)}/${safePathSegment(docId)}`;
     const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, storageKey);
+    const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
+    if (!fullDiskPath.startsWith(rootBoundary)) {
+      res.status(400).json({ ok: false, error: 'Invalid document storage path.' });
+      return;
+    }
     fs.writeFileSync(fullDiskPath, buffer);
 
     const nowIso = new Date().toISOString();
@@ -3010,7 +3150,7 @@ export function createErpRouter(): express.Router {
       module: moduleKey,
       recordRef,
       fileName,
-      mimeType,
+      mimeType: resolvedMime,
       sizeBytes: buffer.length,
       version: nextVersion,
       storageKey,
@@ -3020,6 +3160,8 @@ export function createErpRouter(): express.Router {
       uploadedAt: nowIso,
       remarks,
       status: 'ACTIVE',
+      sha256Checksum,
+      fileSignatureValid: signatureVerified,
     };
     const auditEntry: DocumentAuditEntry = {
       id: makeId('daud'),
@@ -3034,7 +3176,9 @@ export function createErpRouter(): express.Router {
       actorName: actor.name,
       actorRole: actor.roleTitle,
       timestamp: nowIso,
-      remarks: prevDoc ? `Replaced v${prevDoc.version} (${prevDoc.fileName}): ${remarks}` : remarks,
+      remarks: prevDoc
+        ? `Replaced v${prevDoc.version} (${prevDoc.fileName}) · SHA256:${sha256Checksum.slice(0, 16)}: ${remarks}`
+        : `SHA256:${sha256Checksum.slice(0, 16)} · ${remarks}`,
     };
 
     const nextDocs = [
@@ -3051,14 +3195,14 @@ export function createErpRouter(): express.Router {
       action: prevDoc ? 'UPDATE' : 'CREATE',
       recordRef,
       oldValue: prevDoc ? `v${prevDoc.version} ${prevDoc.fileName}` : 'None',
-      newValue: `${auditEntry.action} v${nextVersion} ${fileName}`,
+      newValue: `${auditEntry.action} v${nextVersion} ${fileName} (SHA256:${sha256Checksum.slice(0, 16)})`,
     });
     saveErpStore(nextDb);
     res.json({
       ok: true,
       document: newDoc,
       auditEntry,
-      message: `${fileName} (v${nextVersion}) ${prevDoc ? 'replaced' : 'uploaded'} & logged in immutable audit trail.`,
+      message: `${fileName} (v${nextVersion}, SHA-256 verified) ${prevDoc ? 'replaced' : 'uploaded'} & logged in immutable audit trail.`,
     });
   });
 
@@ -3074,8 +3218,8 @@ export function createErpRouter(): express.Router {
       res.status(403).json({ ok: false, error: 'Cross-organisation document access denied.' });
       return;
     }
-    // Trainee-Only Controlled SOP Reading: disable external .docx download unless Admin/QA or explicitly allowed
-    if (doc.module === 'sop_docx' && !isSuperSuperAdmin(actor)) {
+    // Trainee-Only Controlled SOP Reading: disable external download unless Admin/QA or explicitly allowed
+    if ((doc.module === 'sop_docx' || doc.module === 'sop_doc') && !isSuperSuperAdmin(actor)) {
       const linkedSop = db.sops.find((s) => s.organisation_id === doc.organisation_id && s.sopNumber === doc.recordRef);
       const hasAdminOrQaDownloadRight =
         actor.isSuperAdmin ||
@@ -3094,6 +3238,17 @@ export function createErpRouter(): express.Router {
     if (!fullDiskPath.startsWith(rootBoundary) || !fs.existsSync(fullDiskPath)) {
       res.status(404).json({ ok: false, error: 'Stored document file is missing.' });
       return;
+    }
+    if (doc.sha256Checksum) {
+      const actualHash = computeSha256Hex(fs.readFileSync(fullDiskPath));
+      if (actualHash !== doc.sha256Checksum) {
+        res.status(422).json({
+          ok: false,
+          code: 'DOCUMENT_CHECKSUM_MISMATCH',
+          error: 'Document integrity verification failed: stored file checksum does not match original upload.',
+        });
+        return;
+      }
     }
 
     const auditEntry: DocumentAuditEntry = {
@@ -3119,10 +3274,11 @@ export function createErpRouter(): express.Router {
 
     res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename="${doc.fileName.replace(/"/g, '')}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.sendFile(fullDiskPath);
   });
 
-  // Controlled inline PDF viewer (no attachment download, nosniff, no-store)
+  // Controlled inline PDF viewer (no attachment download, checksum verified, nosniff, no-store)
   router.get('/erp/documents/:docId/inline', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const db = actor.isGuest ? getSandboxStoreSync() : getErpStoreSync();
@@ -3138,17 +3294,36 @@ export function createErpRouter(): express.Router {
     const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, doc.storageKey);
     const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
     if (!fullDiskPath.startsWith(rootBoundary) || !fs.existsSync(fullDiskPath)) {
-      res.status(404).json({ ok: false, error: 'Stored document file is missing.' });
+      res.status(404).json({ ok: false, error: 'Stored document file is missing on server storage.' });
       return;
     }
-    res.setHeader('Content-Type', doc.mimeType || 'application/pdf');
+    const fileBuf = fs.readFileSync(fullDiskPath);
+    if (doc.sha256Checksum && computeSha256Hex(fileBuf) !== doc.sha256Checksum) {
+      res.status(422).json({
+        ok: false,
+        code: 'DOCUMENT_CHECKSUM_MISMATCH',
+        error: 'Stored PDF integrity check failed (checksum mismatch). Reading blocked until QA verifies original file.',
+      });
+      return;
+    }
+    if ((doc.mimeType || '').toLowerCase() === PDF_MIME || doc.fileName.toLowerCase().endsWith('.pdf')) {
+      if (!isValidPdfBuffer(fileBuf)) {
+        res.status(422).json({
+          ok: false,
+          code: 'INVALID_PDF_CONTENT',
+          error: 'Stored PDF file is corrupt or invalid and cannot be rendered safely.',
+        });
+        return;
+      }
+    }
+    res.setHeader('Content-Type', doc.mimeType || PDF_MIME);
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    res.sendFile(fullDiskPath);
+    res.send(fileBuf);
   });
 
-  // Controlled in-app document reader content (safe plain-text pages for .docx/.txt, inline flag for PDF)
+  // Controlled in-app document reader content (faithful sanitized HTML for .docx, inline flag for PDF, checksum & revision metadata)
   router.get('/erp/documents/:docId/reader-content', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const db = actor.isGuest ? getSandboxStoreSync() : getErpStoreSync();
@@ -3164,20 +3339,62 @@ export function createErpRouter(): express.Router {
     const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, doc.storageKey);
     const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
     if (!fullDiskPath.startsWith(rootBoundary) || !fs.existsSync(fullDiskPath)) {
-      res.status(404).json({ ok: false, error: 'Stored document file is missing.' });
+      res.status(404).json({ ok: false, code: 'FILE_MISSING', error: 'Stored document file is missing from server storage.' });
       return;
     }
+
+    const fileBuf = fs.readFileSync(fullDiskPath);
+    const actualChecksum = computeSha256Hex(fileBuf);
+    if (doc.sha256Checksum && actualChecksum !== doc.sha256Checksum) {
+      res.status(422).json({
+        ok: false,
+        code: 'DOCUMENT_CHECKSUM_MISMATCH',
+        error: 'Document integrity check failed: file checksum does not match original uploaded checksum.',
+      });
+      return;
+    }
+
+    const linkedSop = db.sops.find(
+      (s) =>
+        s.organisation_id === doc.organisation_id &&
+        (s.sopDocxId === doc.id ||
+          (s.annexures ?? []).some((ax) => ax.docId === doc.id) ||
+          s.sopNumber === doc.recordRef)
+    );
+    const revisionMeta = linkedSop
+      ? {
+          sopNumber: linkedSop.sopNumber,
+          sopVersion: linkedSop.version,
+          sopStatus: linkedSop.status,
+          effectiveDate: linkedSop.effectiveDate,
+          controlledCopyNo: linkedSop.controlledCopyNo || 'MASTER',
+          isEffectiveRevision: linkedSop.status === 'EFFECTIVE',
+          isSuperseded: linkedSop.status === 'SUPERSEDED' || linkedSop.status === 'OBSOLETE',
+          isWithdrawn: linkedSop.status === 'WITHDRAWN',
+        }
+      : null;
 
     const mime = (doc.mimeType || '').toLowerCase();
     const lowerName = (doc.fileName || '').toLowerCase();
     try {
-      if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) {
+      if (mime === PDF_MIME || lowerName.endsWith('.pdf')) {
+        if (!isValidPdfBuffer(fileBuf)) {
+          res.status(422).json({
+            ok: false,
+            code: 'INVALID_PDF_CONTENT',
+            error: 'Stored PDF file is corrupt or invalid and cannot be rendered.',
+          });
+          return;
+        }
         res.json({
           ok: true,
           kind: 'PDF',
           fileName: doc.fileName,
-          mimeType: doc.mimeType || 'application/pdf',
+          mimeType: doc.mimeType || PDF_MIME,
           version: doc.version,
+          sha256Checksum: actualChecksum,
+          uploadedAt: doc.uploadedAt,
+          revisionMeta,
           pages: [],
         });
         return;
@@ -3185,12 +3402,12 @@ export function createErpRouter(): express.Router {
 
       const paginateText = (rawText: string): string[] => {
         const clean = rawText.replace(/\r\n/g, '\n').trim();
-        if (!clean) return ['(This uploaded document contains no extractable text.)'];
+        if (!clean) return [];
         const paragraphs = clean.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
         const pages: string[] = [];
         let bucket = '';
         for (const para of paragraphs) {
-          if (bucket && bucket.length + para.length > 1600) {
+          if (bucket && bucket.length + para.length > 1800) {
             pages.push(bucket);
             bucket = para;
           } else {
@@ -3201,47 +3418,90 @@ export function createErpRouter(): express.Router {
         return pages;
       };
 
-      if (
-        lowerName.endsWith('.docx') ||
-        mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      ) {
-        const extracted = await mammoth.extractRawText({ path: fullDiskPath });
+      if (lowerName.endsWith('.docx') || mime === DOCX_MIME_TYPE) {
+        if (!isValidDocxBuffer(fileBuf)) {
+          res.status(422).json({
+            ok: false,
+            code: 'INVALID_DOCX_CONTENT',
+            error: 'Stored .docx file is corrupt or not a valid OOXML Word document.',
+          });
+          return;
+        }
+        const [htmlRes, rawRes] = await Promise.all([
+          mammoth.convertToHtml(
+            { buffer: fileBuf },
+            {
+              convertImage: mammoth.images.imgElement((image) =>
+                image.read('base64').then((imgB64) => {
+                  const allowedImg = /^image\/(png|jpeg|jpg|gif|webp)$/i.test(image.contentType || '');
+                  if (!allowedImg) return { src: '' };
+                  return { src: `data:${image.contentType};base64,${imgB64}` };
+                })
+              ),
+            }
+          ),
+          mammoth.extractRawText({ buffer: fileBuf }),
+        ]);
+        const sanitizedHtml = sanitizeDocxHtml(htmlRes.value || '');
+        const textPages = paginateText(rawRes.value || '');
+        if (!sanitizedHtml.trim() && textPages.length === 0) {
+          res.status(422).json({
+            ok: false,
+            code: 'EMPTY_DOCUMENT',
+            error: 'Uploaded .docx file contains no readable content.',
+          });
+          return;
+        }
         res.json({
           ok: true,
-          kind: 'DOCX_TEXT',
+          kind: 'DOCX_HTML',
           fileName: doc.fileName,
-          mimeType: doc.mimeType,
+          mimeType: doc.mimeType || DOCX_MIME_TYPE,
           version: doc.version,
-          pages: paginateText(extracted.value || ''),
+          sha256Checksum: actualChecksum,
+          uploadedAt: doc.uploadedAt,
+          revisionMeta,
+          htmlContent: sanitizedHtml,
+          pages: textPages.length > 0 ? textPages : ['DOCX Document'],
         });
         return;
       }
 
       if (mime.startsWith('text/') || lowerName.endsWith('.txt') || lowerName.endsWith('.csv')) {
-        const raw = fs.readFileSync(fullDiskPath, 'utf8');
+        const raw = fileBuf.toString('utf8');
+        const pages = paginateText(raw);
+        if (pages.length === 0) {
+          res.status(422).json({
+            ok: false,
+            code: 'EMPTY_DOCUMENT',
+            error: 'Uploaded text file is empty.',
+          });
+          return;
+        }
         res.json({
           ok: true,
           kind: 'TEXT',
           fileName: doc.fileName,
           mimeType: doc.mimeType,
           version: doc.version,
-          pages: paginateText(raw),
+          sha256Checksum: actualChecksum,
+          uploadedAt: doc.uploadedAt,
+          revisionMeta,
+          pages,
         });
         return;
       }
 
-      res.json({
-        ok: true,
-        kind: 'UNSUPPORTED',
-        fileName: doc.fileName,
-        mimeType: doc.mimeType,
-        version: doc.version,
-        pages: ['Controlled preview is supported for uploaded PDF, .DOCX, and plain-text SOP/Annexure files.'],
+      res.status(422).json({
+        ok: false,
+        code: 'UNSUPPORTED_FORMAT',
+        error: `Unsupported format "${doc.fileName}". Controlled reading supports PDF (.pdf), Word (.docx), and plain text (.txt/.csv) files only.`,
       });
     } catch (err) {
-      res.status(500).json({
+      res.status(422).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to parse controlled document.',
+        code: 'PARSE_ERROR',
+        error: err instanceof Error ? `Unable to render controlled document: ${err.message}` : 'Unable to parse controlled document.',
       });
     }
   });
@@ -3885,7 +4145,7 @@ export function createErpRouter(): express.Router {
         data: filterWorkspacePayloadByRbac(outcome.db, user, effectiveOrgId),
       });
     } catch (err) {
-      if (err instanceof ForbiddenError || err instanceof BadRequestError) {
+      if (err instanceof ForbiddenError || err instanceof BadRequestError || err instanceof ConflictError) {
         res.status(err.statusCode).json({ ok: false, error: err.message });
         return;
       }
