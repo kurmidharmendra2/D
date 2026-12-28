@@ -22,6 +22,7 @@ import {
   checkPostgresHealth,
   isPostgresQueryVerified,
   loadRuntimeStateFromPostgresDetailed,
+  PgDiagnosticError,
   saveRuntimeStateToPostgresChecked,
 } from './pgAdapter.ts';
 import {
@@ -491,9 +492,11 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
       postgresLoadFailed = true;
       lastPgLoadError = health.error || 'PostgreSQL SELECT 1 health check failed.';
       if (!cfg.localDevStoreAllowed || cfg.strictProductionSecrets) {
-        throw new Error(
-          `[FATAL DB LOAD ERROR] Refusing to fall back to demo/local storage while PostgreSQL is unreachable: ${lastPgLoadError}`
-        );
+        const msg = `[FATAL DB LOAD ERROR] Refusing to fall back to demo/local storage while PostgreSQL is unreachable: ${lastPgLoadError}`;
+        if (health.diagnostic) {
+          throw new PgDiagnosticError(msg, health.diagnostic);
+        }
+        throw new Error(msg);
       }
       console.error(
         `[Dharmendra ERP CRITICAL] PostgreSQL health check failed (${lastPgLoadError}). Refusing to overwrite database with seed data.`
@@ -521,9 +524,11 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
         lastPgLoadError = pgResult.error;
         // CRITICAL DATA-LOSS GUARD: NEVER overwrite PostgreSQL with demo seed data after a failed read!
         if (!cfg.localDevStoreAllowed || cfg.strictProductionSecrets) {
-          throw new Error(
-            `[FATAL DB LOAD ERROR] Refusing to fall back to demo/ephemeral data while PostgreSQL is unreachable: ${pgResult.error}`
-          );
+          const msg = `[FATAL DB LOAD ERROR] Refusing to fall back to demo/ephemeral data while PostgreSQL is unreachable: ${pgResult.error}`;
+          if ('diagnostic' in pgResult && pgResult.diagnostic) {
+            throw new PgDiagnosticError(msg, pgResult.diagnostic);
+          }
+          throw new Error(msg);
         }
         console.error(
           `[Dharmendra ERP CRITICAL] PostgreSQL read failed (${pgResult.error}). Refusing to overwrite database with seed data.`

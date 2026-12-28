@@ -36,7 +36,8 @@ function writeJsonFallback(
   err: unknown,
   area: string
 ): void {
-  const errorId = resolveRequestId(req);
+  const errWithId = err as { errorId?: string; diagnostic?: { errorId?: string } } | null | undefined;
+  const errorId = errWithId?.diagnostic?.errorId || errWithId?.errorId || resolveRequestId(req);
   const classified = classifyServerError(err);
   console.error(
     JSON.stringify({

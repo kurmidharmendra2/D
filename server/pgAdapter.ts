@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import Decimal from 'decimal.js';
@@ -5,6 +6,78 @@ import pg from 'pg';
 import { loadAndValidateEnv, validateDatabaseUrl, type DatabaseUrlDiagnostics } from './envConfig.ts';
 
 const { Pool } = pg;
+
+export const PG_DRIVER_NAME = 'pg';
+export const PG_DRIVER_VERSION = (() => {
+  try {
+    const pkgPath = path.resolve(process.cwd(), 'node_modules', 'pg', 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+      if (parsed.version) return parsed.version;
+    }
+  } catch {
+    // Fallback to installed lockfile baseline when package.json is unavailable in bundle
+  }
+  return '8.23.1';
+})();
+
+export type PgErrorCategory =
+  | 'DNS'
+  | 'NETWORK'
+  | 'AUTHENTICATION'
+  | 'SSL'
+  | 'TIMEOUT'
+  | 'DB_UNAVAILABLE'
+  | 'SCHEMA'
+  | 'CONFIG'
+  | 'DRIVER'
+  | 'UNKNOWN';
+
+export interface PgSslDiagnostic {
+  enabled: boolean;
+  rejectUnauthorized: boolean | null;
+  hasCustomCa: boolean;
+  envMode: string | null;
+  urlMode: string | null;
+}
+
+export interface PgErrorDiagnostic {
+  errorId: string;
+  scope: string;
+  category: PgErrorCategory;
+  name: string;
+  code: string | null;
+  message: string;
+  causeCode: string | null;
+  causeMessage: string | null;
+  nestedErrors?: Array<{ name: string; code: string | null; message: string }>;
+  databaseUrlPresent: boolean;
+  urlParsed: boolean;
+  hostname: string | null;
+  port: number | null;
+  database: string | null;
+  isPooler: boolean;
+  poolerUsernameHasProjectRef?: boolean;
+  driver: { name: string; version: string };
+  ssl: PgSslDiagnostic;
+  timestamp: string;
+}
+
+export class PgDiagnosticError extends Error {
+  readonly errorId: string;
+  readonly category: PgErrorCategory;
+  readonly code: string | null;
+  readonly diagnostic: PgErrorDiagnostic;
+
+  constructor(message: string, diagnostic: PgErrorDiagnostic, cause?: unknown) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = 'PgDiagnosticError';
+    this.errorId = diagnostic.errorId;
+    this.category = diagnostic.category;
+    this.code = diagnostic.code;
+    this.diagnostic = diagnostic;
+  }
+}
 
 export const REQUIRED_PG_MIGRATIONS = [
   '001_core_multi_tenant_schema.sql',
@@ -23,6 +96,8 @@ export const REQUIRED_PG_MIGRATIONS = [
 
 export interface PgReadinessStatus {
   driverStatus: 'PENDING_CREDENTIALS' | 'CONFIGURED_READY' | 'CONNECTED' | 'CONNECTION_ERROR';
+  driver: { name: string; version: string };
+  ssl: PgSslDiagnostic;
   databaseUrlConfigured: boolean;
   directUrlConfigured: boolean;
   supabaseConfigured: boolean;
@@ -31,12 +106,14 @@ export interface PgReadinessStatus {
   migrationsDirectory: string;
   requiredMigrations: string[];
   lastError?: string;
+  lastDiagnostic?: PgErrorDiagnostic;
   pitrGuidance: string;
 }
 
 let activePool: pg.Pool | null = null;
 let lastConnectionStatus: 'UNKNOWN' | 'CONNECTED' | 'ERROR' = 'UNKNOWN';
 let lastConnectionError: string | undefined;
+let lastDiagnostic: PgErrorDiagnostic | undefined;
 let lastVerifiedAtIso: string | undefined;
 
 /**
@@ -51,6 +128,20 @@ export function getLastPostgresVerifiedAt(): string | undefined {
   return lastVerifiedAtIso;
 }
 
+export function getLastPostgresDiagnostic(): PgErrorDiagnostic | undefined {
+  return lastDiagnostic;
+}
+
+function sanitizePgText(input: string): string {
+  return input
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DATABASE_URL]')
+    .replace(/password\s*[=:]\s*[^\s&;,'"]+/gi, 'password=[REDACTED]')
+    .replace(/user(?:name)?\s*[=:]\s*[^\s&;,'"]+/gi, 'user=[REDACTED]')
+    .replace(/bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED_JWT]')
+    .slice(0, 320);
+}
+
 function sanitizePgError(err: unknown): string {
   const raw =
     err instanceof Error
@@ -58,10 +149,7 @@ function sanitizePgError(err: unknown): string {
       : typeof err === 'string' && err.trim()
         ? err
         : 'PostgreSQL connection error.';
-  return raw
-    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DATABASE_URL]')
-    .replace(/password=[^\s&;]+/gi, 'password=[REDACTED]')
-    .slice(0, 240);
+  return sanitizePgText(raw);
 }
 
 function resolveSslCa(): string | undefined {
@@ -116,6 +204,194 @@ function buildSslOption(
   return { rejectUnauthorized: true };
 }
 
+export function getSslDiagnostic(diag?: DatabaseUrlDiagnostics): PgSslDiagnostic {
+  const envMode = (process.env.PG_SSL_MODE || '').trim().toLowerCase() || null;
+  const hasCustomCa = Boolean(resolveSslCa());
+  const urlMode = diag?.sslModeParam || null;
+  const opt = diag ? buildSslOption(diag) : buildSslOption({
+    configured: false,
+    valid: false,
+    protocol: null,
+    hostname: null,
+    port: null,
+    database: null,
+    hasUsername: false,
+    hasPassword: false,
+    isPooler: false,
+    sslModeParam: null,
+    issues: [],
+  });
+  if (opt === false) {
+    return { enabled: false, rejectUnauthorized: null, hasCustomCa, envMode, urlMode };
+  }
+  return { enabled: true, rejectUnauthorized: opt.rejectUnauthorized, hasCustomCa, envMode, urlMode };
+}
+
+function checkPoolerUsernameHasProjectRef(): boolean | undefined {
+  const raw = (process.env.DATABASE_URL || '').trim().replace(/^["']|["']$/g, '');
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    const isSupavisor = parsed.hostname.toLowerCase().endsWith('.pooler.supabase.com');
+    if (!isSupavisor) return undefined;
+    return safeDecodeURIComponent(parsed.username).includes('.');
+  } catch {
+    return undefined;
+  }
+}
+
+export function classifyPgErrorCategory(
+  code: string | null,
+  causeCode: string | null,
+  combinedMessage: string
+): PgErrorCategory {
+  const c = (code || causeCode || '').toUpperCase();
+  const msg = combinedMessage.toLowerCase();
+
+  if (msg.includes('fatal db config error') || msg.includes('not a valid url') || msg.includes('placeholder host')) {
+    return 'CONFIG';
+  }
+  if (c === 'ENOTFOUND' || c === 'EAI_AGAIN' || /getaddrinfo\s+(?:enotfound|eai_again)/i.test(msg)) {
+    return 'DNS';
+  }
+  if (
+    c === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+    c === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    c === 'UNABLE_TO_GET_ISSUER_CERT' ||
+    c === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' ||
+    c === 'CERT_HAS_EXPIRED' ||
+    c === 'ERR_TLS_CERT_ALTNAME_INVALID' ||
+    c === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    /ssl|tls|certificate|self signed|no encryption/i.test(msg)
+  ) {
+    return 'SSL';
+  }
+  if (
+    c === '28P01' ||
+    c === '28000' ||
+    c === 'XX000' ||
+    /password authentication failed|tenant or user not found|no pg_hba\.conf entry/i.test(msg)
+  ) {
+    return 'AUTHENTICATION';
+  }
+  if (
+    c === 'ETIMEDOUT' ||
+    c === 'ESOCKETTIMEDOUT' ||
+    /timeout|timed out|query read timeout|connection terminated due to connection timeout/i.test(msg)
+  ) {
+    return 'TIMEOUT';
+  }
+  if (
+    c === 'ECONNREFUSED' ||
+    c === 'ENETUNREACH' ||
+    c === 'EHOSTUNREACH' ||
+    c === 'ECONNRESET' ||
+    c === 'EPIPE' ||
+    c === 'ERR_NETWORK' ||
+    /connect econnrefused|enetunreach|ehostunreach|connection reset/i.test(msg)
+  ) {
+    return 'NETWORK';
+  }
+  if (c === '42P01' || c === '42703' || c === '3D000' || /relation .* does not exist|database .* does not exist/i.test(msg)) {
+    return 'SCHEMA';
+  }
+  if (
+    c === '53300' ||
+    c === '57P01' ||
+    c === '57P03' ||
+    c === '08001' ||
+    c === '08006' ||
+    /too many clients|maxclientsinsessionmode|remaining connection slots|connection terminated|server closed the connection/i.test(msg)
+  ) {
+    return 'DB_UNAVAILABLE';
+  }
+  if (/unsupported|prepared statement|protocol error|bind message|08p01/i.test(msg) || c === '08P01') {
+    return 'DRIVER';
+  }
+  return 'UNKNOWN';
+}
+
+/**
+ * Extracts original exception metadata (name, code, message, nested cause, AggregateError children)
+ * WITHOUT exposing passwords, usernames, complete URLs, or secrets.
+ */
+export function extractPgErrorDiagnostic(err: unknown, scope: string, errorId?: string): PgErrorDiagnostic {
+  const cfg = loadAndValidateEnv();
+  const dbDiag = cfg.databaseUrlDiagnostics;
+  const anyErr = err as {
+    name?: string;
+    code?: string;
+    message?: string;
+    cause?: { name?: string; code?: string; message?: string };
+    errors?: Array<{ name?: string; code?: string; message?: string }>;
+  };
+
+  const name = (anyErr?.name && String(anyErr.name)) || (err instanceof Error ? err.name : 'Error');
+  const code = anyErr?.code ? String(anyErr.code) : null;
+  const rawMessage =
+    typeof anyErr?.message === 'string' && anyErr.message.trim()
+      ? anyErr.message
+      : typeof err === 'string' && err.trim()
+        ? err
+        : '';
+
+  const causeCode = anyErr?.cause?.code ? String(anyErr.cause.code) : null;
+  const causeMessageRaw = typeof anyErr?.cause?.message === 'string' && anyErr.cause.message.trim()
+    ? anyErr.cause.message
+    : '';
+  const causeMessage = causeMessageRaw ? sanitizePgText(causeMessageRaw) : null;
+
+  const nestedErrors = Array.isArray(anyErr?.errors) && anyErr.errors.length > 0
+    ? anyErr.errors.slice(0, 4).map((child) => ({
+        name: (child?.name && String(child.name)) || 'Error',
+        code: child?.code ? String(child.code) : null,
+        message: sanitizePgText(String(child?.message || '')),
+      }))
+    : undefined;
+
+  const nestedSummary = nestedErrors
+    ? nestedErrors.map((e) => `${e.code || e.name}:${e.message}`).join(' | ')
+    : '';
+  const combinedForClassify = [rawMessage, causeMessageRaw, nestedSummary].filter(Boolean).join(' ');
+  const effectiveCode = code || causeCode || nestedErrors?.find((e) => e.code)?.code || null;
+  const category = classifyPgErrorCategory(effectiveCode, causeCode, combinedForClassify);
+
+  const safeMessage = sanitizePgText(
+    rawMessage || nestedSummary || causeMessageRaw || `${name}${effectiveCode ? ` (${effectiveCode})` : ''}`
+  );
+
+  return {
+    errorId: errorId || crypto.randomUUID(),
+    scope,
+    category,
+    name,
+    code: effectiveCode,
+    message: safeMessage,
+    causeCode,
+    causeMessage,
+    ...(nestedErrors ? { nestedErrors } : {}),
+    databaseUrlPresent: dbDiag.configured,
+    urlParsed: dbDiag.valid || Boolean(dbDiag.hostname),
+    hostname: dbDiag.hostname,
+    port: dbDiag.port,
+    database: dbDiag.database,
+    isPooler: dbDiag.isPooler,
+    ...(dbDiag.isPooler ? { poolerUsernameHasProjectRef: checkPoolerUsernameHasProjectRef() } : {}),
+    driver: { name: PG_DRIVER_NAME, version: PG_DRIVER_VERSION },
+    ssl: getSslDiagnostic(dbDiag),
+    timestamp: new Date().toISOString(),
+  };
+}
+
+function recordAndLogPgError(err: unknown, scope: string): PgErrorDiagnostic {
+  const diag = err instanceof PgDiagnosticError ? err.diagnostic : extractPgErrorDiagnostic(err, scope);
+  lastConnectionStatus = 'ERROR';
+  lastDiagnostic = diag;
+  lastConnectionError = `[${diag.category}${diag.code ? `:${diag.code}` : ''}] ${diag.message} (errorId=${diag.errorId})`;
+  console.error(JSON.stringify({ level: 'error', event: 'erp_pg_diagnostic', ...diag }));
+  return diag;
+}
+
 /**
  * Builds an explicit pg.ClientConfig from a validated PostgreSQL URL without passing raw
  * connectionString query params (like pgbouncer=true or statement_timeout) to Supavisor
@@ -160,6 +436,9 @@ function enhancePgErrorHint(sanitized: string): string {
   if (/SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_GET_ISSUER_CERT/i.test(sanitized)) {
     return `${sanitized} (Hint: set PG_SSL_CA or PG_SSL_MODE=require-no-verify for Supabase pooler TLS)`;
   }
+  if (/tenant or user not found/i.test(sanitized)) {
+    return `${sanitized} (Hint: For Supabase Transaction Pooler port 6543, username must be postgres.<project-ref> matching the pooler region.)`;
+  }
   return sanitized;
 }
 
@@ -192,8 +471,7 @@ export function getPgPool(): pg.Pool | null {
     allowExitOnIdle: isVercel,
   });
   activePool.on('error', (err) => {
-    lastConnectionStatus = 'ERROR';
-    lastConnectionError = enhancePgErrorHint(sanitizePgError(err));
+    recordAndLogPgError(err, 'pg_pool_idle_error');
   });
   return activePool;
 }
@@ -206,18 +484,23 @@ export async function closePgPool(): Promise<void> {
   await pool.end();
 }
 
-export async function checkPostgresHealth(): Promise<{ ok: boolean; latencyMs?: number; error?: string }> {
+export async function checkPostgresHealth(): Promise<{
+  ok: boolean;
+  latencyMs?: number;
+  error?: string;
+  diagnostic?: PgErrorDiagnostic;
+}> {
   const cfg = loadAndValidateEnv();
   if (cfg.databaseUrlInvalid) {
-    const safeErr = sanitizePgError(formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics));
-    lastConnectionStatus = 'ERROR';
-    lastConnectionError = safeErr;
-    return { ok: false, error: safeErr };
+    const errMsg = formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics);
+    const diag = recordAndLogPgError(new Error(errMsg), 'health_check_config');
+    return { ok: false, error: errMsg, diagnostic: diag };
   }
   const pool = getPgPool();
   if (!pool) {
     lastConnectionStatus = 'UNKNOWN';
     lastConnectionError = undefined;
+    lastDiagnostic = undefined;
     return { ok: false, error: 'DATABASE_URL is not configured.' };
   }
   const start = Date.now();
@@ -225,13 +508,14 @@ export async function checkPostgresHealth(): Promise<{ ok: boolean; latencyMs?: 
     await pool.query('SELECT 1 AS ok');
     lastConnectionStatus = 'CONNECTED';
     lastConnectionError = undefined;
+    lastDiagnostic = undefined;
     lastVerifiedAtIso = new Date().toISOString();
     return { ok: true, latencyMs: Date.now() - start };
   } catch (err) {
-    const safeErr = enhancePgErrorHint(sanitizePgError(err));
-    lastConnectionStatus = 'ERROR';
-    lastConnectionError = safeErr;
-    return { ok: false, error: safeErr };
+    const diag = recordAndLogPgError(err, 'health_check_select_1');
+    const safeErr = enhancePgErrorHint(`[${diag.category}${diag.code ? `:${diag.code}` : ''}] ${diag.message}`);
+    lastConnectionError = `${safeErr} (errorId=${diag.errorId})`;
+    return { ok: false, error: safeErr, diagnostic: diag };
   }
 }
 
@@ -307,9 +591,14 @@ export function getPostgresReadinessStatus(): PgReadinessStatus {
   const cfg = loadAndValidateEnv();
   let driverStatus: PgReadinessStatus['driverStatus'] = 'PENDING_CREDENTIALS';
   let effectiveLastError = lastConnectionError;
+  let effectiveDiagnostic = lastDiagnostic;
   if (cfg.databaseUrlInvalid) {
     driverStatus = 'CONNECTION_ERROR';
-    effectiveLastError = sanitizePgError(formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics));
+    const msg = formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics);
+    effectiveLastError = sanitizePgError(msg);
+    if (!effectiveDiagnostic || effectiveDiagnostic.category !== 'CONFIG') {
+      effectiveDiagnostic = extractPgErrorDiagnostic(new Error(msg), 'readiness_config');
+    }
   } else if (cfg.databaseUrl) {
     driverStatus =
       lastConnectionStatus === 'CONNECTED'
@@ -320,6 +609,8 @@ export function getPostgresReadinessStatus(): PgReadinessStatus {
   }
   return {
     driverStatus,
+    driver: { name: PG_DRIVER_NAME, version: PG_DRIVER_VERSION },
+    ssl: getSslDiagnostic(cfg.databaseUrlDiagnostics),
     databaseUrlConfigured: Boolean(cfg.databaseUrl),
     directUrlConfigured: Boolean(cfg.directDatabaseUrl),
     supabaseConfigured: Boolean(cfg.supabaseUrl),
@@ -330,6 +621,7 @@ export function getPostgresReadinessStatus(): PgReadinessStatus {
     migrationsDirectory: 'supabase/migrations',
     requiredMigrations: [...REQUIRED_PG_MIGRATIONS],
     ...(effectiveLastError ? { lastError: effectiveLastError } : {}),
+    ...(effectiveDiagnostic ? { lastDiagnostic: effectiveDiagnostic } : {}),
     pitrGuidance:
       'Enable WAL archiving / Point-in-Time Recovery (PITR) in Supabase Pro+ (or your managed PostgreSQL provider). Free tiers do not guarantee PITR.',
   };
@@ -545,7 +837,7 @@ async function ensureOrgRegistryTable(pool: pg.Pool): Promise<void> {
 export type RuntimeStateLoadResult<T> =
   | { status: 'OK'; found: true; payload: T; version: number; updatedAt: string | null }
   | { status: 'OK'; found: false }
-  | { status: 'ERROR'; error: string };
+  | { status: 'ERROR'; error: string; diagnostic?: PgErrorDiagnostic };
 
 /**
  * Loads persisted ERP state snapshot from Supabase PostgreSQL and strictly
@@ -579,10 +871,8 @@ export async function loadRuntimeStateFromPostgresDetailed<T>(
     };
   } catch (err) {
     runtimeTableReady = false;
-    lastConnectionStatus = 'ERROR';
-    lastConnectionError = sanitizePgError(err);
-    console.warn(`[Dharmendra ERP PG Load Warning] ${lastConnectionError}`);
-    return { status: 'ERROR', error: lastConnectionError };
+    const diag = recordAndLogPgError(err, 'load_runtime_state');
+    return { status: 'ERROR', error: `[${diag.category}${diag.code ? `:${diag.code}` : ''}] ${diag.message}`, diagnostic: diag };
   }
 }
 
@@ -1009,7 +1299,7 @@ export interface PgListedOrganisation {
  */
 export async function listOrganisationsFromPostgres(): Promise<
   | { ok: true; organisations: PgListedOrganisation[]; sourceTable: string }
-  | { ok: false; error: string }
+  | { ok: false; error: string; diagnostic?: PgErrorDiagnostic }
 > {
   const pool = getPgPool();
   if (!pool) return { ok: false, error: 'DATABASE_URL is not configured.' };
@@ -1087,10 +1377,8 @@ export async function listOrganisationsFromPostgres(): Promise<
       await client.query('ROLLBACK').catch(() => undefined);
     }
     orgRegistryTableReady = false;
-    const error = sanitizePgError(err);
-    lastConnectionStatus = 'ERROR';
-    lastConnectionError = error;
-    return { ok: false, error };
+    const diag = recordAndLogPgError(err, 'list_organisations');
+    return { ok: false, error: `[${diag.category}${diag.code ? `:${diag.code}` : ''}] ${diag.message}`, diagnostic: diag };
   } finally {
     client?.release();
   }

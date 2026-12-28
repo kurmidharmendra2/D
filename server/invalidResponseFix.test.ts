@@ -9,6 +9,13 @@ import { createExpressApp, ensureAppReady } from './app.ts';
 import { clearEnvCache, validateDatabaseUrl } from './envConfig.ts';
 import { initializeErpStore, resetStoreCacheForTests } from './erpStore.ts';
 import { classifyServerError, sanitizeErrorForLog } from './apiResponse.ts';
+import {
+  classifyPgErrorCategory,
+  extractPgErrorDiagnostic,
+  PG_DRIVER_NAME,
+  PG_DRIVER_VERSION,
+  PgDiagnosticError,
+} from './pgAdapter.ts';
 import { parseApiResponse } from '../src/utils/safeFetchJson.ts';
 
 function readFileHashIfExists(filePath: string): string | null {
@@ -140,6 +147,96 @@ async function main() {
   assert.equal(validPooler.sslModeParam, 'require');
   assert(!JSON.stringify(validPooler).includes('p%40ss'), 'Diagnostics must never expose password');
   assert(!JSON.stringify(validPooler).includes('projref'), 'Diagnostics must never expose username');
+
+  // 1c. Original PostgreSQL exception preservation, classification, and secret redaction
+  const savedDbUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL =
+    'postgresql://postgres.secretprojref:SuperSecret!Pass@aws-1-eu-west-1.pooler.supabase.com:6543/postgres?sslmode=require';
+  clearEnvCache();
+  try {
+    // AggregateError with empty message & nested ENETUNREACH / ECONNREFUSED
+    const aggErr = new AggregateError(
+      [
+        Object.assign(new Error('connect ENETUNREACH 2406:da12::1:6543'), { code: 'ENETUNREACH' }),
+        Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6543'), { code: 'ECONNREFUSED' }),
+      ],
+      ''
+    );
+    const aggDiag = extractPgErrorDiagnostic(aggErr, 'unit_agg', 'diag-agg-1');
+    assert.equal(aggDiag.errorId, 'diag-agg-1');
+    assert.equal(aggDiag.name, 'AggregateError');
+    assert.equal(aggDiag.category, 'NETWORK');
+    assert.equal(aggDiag.code, 'ENETUNREACH');
+    assert.equal(aggDiag.nestedErrors?.length, 2);
+    assert.equal(aggDiag.driver.name, PG_DRIVER_NAME);
+    assert.equal(aggDiag.driver.version, PG_DRIVER_VERSION);
+    assert.equal(aggDiag.poolerUsernameHasProjectRef, true);
+    assert.equal(aggDiag.ssl.enabled, true);
+    const aggClassified = classifyServerError(new PgDiagnosticError('wrapped', aggDiag, aggErr));
+    assert.equal(aggClassified.code, 'DB_NETWORK_ERROR');
+    assert.equal(aggClassified.status, 503);
+
+    // Nested cause SSL error
+    const sslCauseErr = new Error('Connection failed', {
+      cause: Object.assign(new Error('self signed certificate in certificate chain'), {
+        code: 'SELF_SIGNED_CERT_IN_CHAIN',
+      }),
+    });
+    const sslDiag = extractPgErrorDiagnostic(sslCauseErr, 'unit_ssl');
+    assert.equal(sslDiag.category, 'SSL');
+    assert.equal(sslDiag.causeCode, 'SELF_SIGNED_CERT_IN_CHAIN');
+    assert.ok(sslDiag.causeMessage?.includes('self signed certificate'));
+    assert.equal(classifyServerError(new PgDiagnosticError('wrapped', sslDiag, sslCauseErr)).code, 'DB_SSL_ERROR');
+
+    // Supavisor XX000 Tenant or user not found
+    const tenantErr = Object.assign(new Error('Tenant or user not found'), { code: 'XX000' });
+    const tenantDiag = extractPgErrorDiagnostic(tenantErr, 'unit_tenant');
+    assert.equal(tenantDiag.category, 'AUTHENTICATION');
+    assert.equal(tenantDiag.code, 'XX000');
+    assert.equal(classifyServerError(new PgDiagnosticError('wrapped', tenantDiag, tenantErr)).code, 'DB_TENANT_NOT_FOUND');
+
+    // 28P01 Password authentication failed
+    const pwdErr = Object.assign(new Error('password authentication failed for user "postgres.secretprojref"'), {
+      code: '28P01',
+    });
+    const pwdDiag = extractPgErrorDiagnostic(pwdErr, 'unit_pwd');
+    assert.equal(pwdDiag.category, 'AUTHENTICATION');
+    assert.equal(pwdDiag.code, '28P01');
+    assert.equal(classifyServerError(new PgDiagnosticError('wrapped', pwdDiag, pwdErr)).code, 'DB_AUTH_FAILED');
+
+    // ETIMEDOUT
+    const timeoutErr = Object.assign(new Error('Connection terminated due to connection timeout'), {
+      code: 'ETIMEDOUT',
+    });
+    const timeoutDiag = extractPgErrorDiagnostic(timeoutErr, 'unit_timeout');
+    assert.equal(timeoutDiag.category, 'TIMEOUT');
+    assert.equal(classifyServerError(new PgDiagnosticError('wrapped', timeoutDiag, timeoutErr)).code, 'DB_TIMEOUT');
+
+    // ENOTFOUND non-base vs ENOTFOUND base
+    const realDnsErr = Object.assign(new Error('getaddrinfo ENOTFOUND aws-1-eu-west-1.pooler.supabase.com'), {
+      code: 'ENOTFOUND',
+    });
+    const realDnsDiag = extractPgErrorDiagnostic(realDnsErr, 'unit_dns');
+    assert.equal(realDnsDiag.category, 'DNS');
+    assert.equal(classifyServerError(new PgDiagnosticError('wrapped', realDnsDiag, realDnsErr)).code, 'DB_DNS_ERROR');
+    assert.equal(classifyPgErrorCategory('ENOTFOUND', null, 'getaddrinfo ENOTFOUND base'), 'DNS');
+    assert.equal(classifyServerError(new Error('getaddrinfo ENOTFOUND base')).code, 'DB_CONFIG_INVALID');
+
+    // Secret redaction inside diagnostic payload
+    const leakyErr = new Error(
+      'fail postgresql://postgres.secretprojref:SuperSecret!Pass@aws-1-eu-west-1.pooler.supabase.com:6543/postgres password=SuperSecret!Pass Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig1234'
+    );
+    const leakyDiag = extractPgErrorDiagnostic(leakyErr, 'unit_redact');
+    const serialized = JSON.stringify(leakyDiag);
+    assert(!serialized.includes('SuperSecret!Pass'), 'Diagnostic must never leak DB password');
+    assert(!serialized.includes('secretprojref'), 'Diagnostic must never leak pooler username/project ref');
+    assert(!serialized.includes('eyJhbGciOi'), 'Diagnostic must never leak JWT tokens');
+    assert(serialized.includes('[REDACTED_DATABASE_URL]'), 'Diagnostic must redact DATABASE_URL');
+  } finally {
+    if (savedDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = savedDbUrl;
+    clearEnvCache();
+  }
   passed++;
 
   // 2. parseApiResponse checks for HTML 500/502/504/404, empty body, valid JSON
@@ -238,8 +335,8 @@ async function main() {
     };
     assert.equal(dbDownJson.ok, false);
     assert.equal(dbDownJson.success, false);
-    assert.equal(dbDownJson.code, 'DB_UNAVAILABLE');
-    assert.equal(dbDownJson.error.code, 'DB_UNAVAILABLE');
+    assert.equal(dbDownJson.code, 'DB_DNS_ERROR');
+    assert.equal(dbDownJson.error.code, 'DB_DNS_ERROR');
     assert.equal(typeof dbDownJson.error.message, 'string');
     assert.ok(dbDownJson.error.errorId);
     assert(!dbDown.body.includes('secret'), 'Must never leak DB password');
@@ -269,7 +366,7 @@ async function main() {
         NODE_ENV: 'production',
         APP_ENV: 'production',
         STRICT_PRODUCTION_SECRETS: 'false',
-        DATABASE_URL: 'postgresql://user:secret@db.unreachable.invalid:5432/postgres',
+        DATABASE_URL: 'postgresql://user:Sup3rUniquePwd99@db.unreachable.invalid:5432/postgres',
         SESSION_SECRET: 'test-session-secret-0123456789abcdef',
         BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
         ERP_DATA_DIR: path.join(tmpDir, 'vercel-health'),
@@ -281,12 +378,21 @@ async function main() {
       ok: boolean;
       success: boolean;
       postgres: string;
+      driver?: { name: string; version: string };
+      ssl?: { enabled: boolean; rejectUnauthorized: boolean | null };
+      postgresDiagnostic?: { category: string; code: string | null; errorId: string };
       schema?: { checked: boolean };
     };
     assert.equal(healthJson.ok, true);
     assert.equal(healthJson.success, true);
     assert.equal(healthJson.postgres, 'CONNECTION_ERROR');
+    assert.equal(healthJson.driver?.name, 'pg');
+    assert.ok(healthJson.driver?.version);
+    assert.equal(healthJson.ssl?.enabled, true);
+    assert.equal(healthJson.postgresDiagnostic?.category, 'DNS');
+    assert.ok(healthJson.postgresDiagnostic?.errorId);
     assert.equal(healthJson.schema?.checked, false);
+    assert(!healthCheck.body.includes('Sup3rUniquePwd99'), 'Health diagnostic must never leak DB password');
     passed++;
 
     const strictMissing = runVercelSimSubprocess(

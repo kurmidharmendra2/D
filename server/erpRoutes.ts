@@ -49,6 +49,7 @@ import {
   getPostgresReadinessStatus,
   isPostgresQueryVerified,
   listOrganisationsFromPostgres,
+  PgDiagnosticError,
   upsertOrganisationToPostgres,
   upsertUserToPostgres,
   verifyOrganisationInPostgres,
@@ -543,6 +544,12 @@ export function createErpRouter(): express.Router {
       if (!isPostgresQueryVerified()) {
         const health = await checkPostgresHealth();
         if (!health.ok) {
+          if (health.diagnostic) {
+            throw new PgDiagnosticError(
+              health.error || 'Unable to verify Supabase PostgreSQL connection via SELECT 1.',
+              health.diagnostic
+            );
+          }
           res.status(503).json({
             ok: false,
             code: 'DB_UNAVAILABLE',
@@ -553,6 +560,12 @@ export function createErpRouter(): express.Router {
       }
       const listed = await listOrganisationsFromPostgres();
       if (!listed.ok) {
+        if ('diagnostic' in listed && listed.diagnostic) {
+          throw new PgDiagnosticError(
+            listed.error || 'Unable to load organisations from Supabase PostgreSQL.',
+            listed.diagnostic
+          );
+        }
         res.status(503).json({
           ok: false,
           code: 'DB_UNAVAILABLE',

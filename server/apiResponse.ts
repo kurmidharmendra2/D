@@ -56,10 +56,87 @@ export function resolveRequestId(req: express.Request): string {
  * error codes, and safe user-facing messages with zero secret or stack-trace exposure.
  */
 export function classifyServerError(err: unknown): ClassifiedApiError {
-  const anyErr = err as { type?: string; status?: number; statusCode?: number; code?: string; message?: string };
+  const anyErr = err as {
+    type?: string;
+    status?: number;
+    statusCode?: number;
+    code?: string;
+    category?: string;
+    message?: string;
+    diagnostic?: { category?: string; code?: string | null; causeCode?: string | null; hostname?: string | null };
+    cause?: { code?: string; message?: string };
+  };
   const errType = String(anyErr?.type || '');
-  const errCode = String(anyErr?.code || '');
+  const errCode = String(anyErr?.diagnostic?.code || anyErr?.code || anyErr?.cause?.code || '');
+  const pgCategory = String(anyErr?.diagnostic?.category || anyErr?.category || '');
   const msg = String(anyErr?.message || '');
+
+  // Exact PostgreSQL diagnostic classification (preserves original category & error code)
+  if (pgCategory === 'CONFIG') {
+    return {
+      status: 503,
+      code: 'DB_CONFIG_INVALID',
+      message:
+        'DATABASE_URL configuration is invalid or uses a placeholder hostname. Update DATABASE_URL in Vercel Environment Variables and redeploy.',
+    };
+  }
+  if (pgCategory === 'SSL') {
+    return {
+      status: 503,
+      code: 'DB_SSL_ERROR',
+      message:
+        'PostgreSQL TLS/SSL verification failed. Configure PG_SSL_CA with the Supabase CA certificate or set PG_SSL_MODE=require-no-verify in Vercel Environment Variables.',
+    };
+  }
+  if (pgCategory === 'AUTHENTICATION') {
+    const isTenantNotFound = errCode.toUpperCase() === 'XX000' || /tenant or user not found/i.test(msg);
+    return {
+      status: 503,
+      code: isTenantNotFound ? 'DB_TENANT_NOT_FOUND' : 'DB_AUTH_FAILED',
+      message: isTenantNotFound
+        ? 'Supabase Pooler rejected the tenant/username (XX000). Use username format postgres.<project-ref> matching the pooler region and port 6543.'
+        : 'PostgreSQL authentication failed. Verify the URL-encoded password and username in DATABASE_URL.',
+    };
+  }
+  if (pgCategory === 'DNS') {
+    const isBase = anyErr?.diagnostic?.hostname === 'base' || /ENOTFOUND\s+base\b/i.test(msg);
+    return {
+      status: 503,
+      code: isBase ? 'DB_CONFIG_INVALID' : 'DB_DNS_ERROR',
+      message: isBase
+        ? 'PostgreSQL hostname "base" is invalid and cannot be resolved. Replace DATABASE_URL with your real Supabase Transaction Pooler URI.'
+        : `DNS lookup failed for the PostgreSQL hostname (${errCode || 'ENOTFOUND'}). Verify the pooler host in DATABASE_URL.`,
+    };
+  }
+  if (pgCategory === 'TIMEOUT') {
+    return {
+      status: 503,
+      code: 'DB_TIMEOUT',
+      message: `PostgreSQL connection or query timed out (${errCode || 'TIMEOUT'}). Verify Supabase database status and Transaction Pooler port 6543.`,
+    };
+  }
+  if (pgCategory === 'NETWORK') {
+    return {
+      status: 503,
+      code: 'DB_NETWORK_ERROR',
+      message: `Network error connecting to PostgreSQL (${errCode || 'NETWORK'}). Use the IPv4 Supabase Transaction Pooler URI (port 6543) on Vercel.`,
+    };
+  }
+  if (pgCategory === 'SCHEMA') {
+    return {
+      status: 503,
+      code: 'DB_SCHEMA_MISSING',
+      message:
+        'Required database tables or columns are missing. Apply Supabase migrations 011_vercel_runtime_state.sql and 012_permanent_org_persistence.sql.',
+    };
+  }
+  if (pgCategory === 'DRIVER') {
+    return {
+      status: 503,
+      code: 'DB_DRIVER_ERROR',
+      message: `PostgreSQL driver/protocol error (${errCode || 'DRIVER'}). Verify Transaction Pooler compatibility and prepared statement handling.`,
+    };
+  }
 
   // Body-parser malformed JSON
   if (errType === 'entity.parse.failed' || (err instanceof SyntaxError && anyErr?.status === 400)) {
@@ -221,7 +298,11 @@ export function sendClassifiedApiError(
   err: unknown,
   scope: string
 ): void {
-  const errorId = resolveRequestId(req);
+  const anyErr = err as {
+    errorId?: string;
+    diagnostic?: { errorId?: string; category?: string; code?: string | null; causeCode?: string | null; hostname?: string | null; port?: number | null };
+  };
+  const errorId = anyErr?.diagnostic?.errorId || anyErr?.errorId || resolveRequestId(req);
   const classified = classifyServerError(err);
   console.error(
     JSON.stringify({
@@ -233,6 +314,15 @@ export function sendClassifiedApiError(
       path: req.originalUrl?.split('?')[0] || req.path || '',
       status: classified.status,
       code: classified.code,
+      ...(anyErr?.diagnostic
+        ? {
+            pgCategory: anyErr.diagnostic.category,
+            pgCode: anyErr.diagnostic.code,
+            pgCauseCode: anyErr.diagnostic.causeCode,
+            pgHost: anyErr.diagnostic.hostname,
+            pgPort: anyErr.diagnostic.port,
+          }
+        : {}),
       detail: sanitizeErrorForLog(err),
     })
   );
