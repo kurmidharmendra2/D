@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
 import { QrCodeSvg } from './QrCodeSvg';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 interface RootProfileData {
   account: {
@@ -143,14 +144,17 @@ export const RootSecurityProfilePanel: React.FC = () => {
     setLoading(true);
     try {
       const res = await fetch('/api/root-auth/profile', {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const data = await res.json();
+      const data = await parseApiResponse<RootProfileData>(res);
       if (data.ok) {
         setProfile(data as RootProfileData);
         setProfName(data.account.name || '');
         setRecHint(data.recovery.hint || '');
         setEmName(data.recovery.emergencyContactName || '');
+      } else {
+        notify(data.error || 'Could not load root security profile.', 'error');
       }
     } catch {
       notify('Could not load root security profile.', 'error');
@@ -166,10 +170,11 @@ export const RootSecurityProfilePanel: React.FC = () => {
   const postJson = async (url: string, body: Record<string, unknown>) => {
     const res = await fetch(url, {
       method: 'POST',
-      headers: authHeaders(),
+      credentials: 'include',
+      headers: { ...authHeaders(), 'X-Requested-With': 'XMLHttpRequest' },
       body: JSON.stringify(body),
     });
-    return { status: res.status, data: await res.json() };
+    return { status: res.status, data: await parseApiResponse<Record<string, any>>(res) };
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -204,7 +209,8 @@ export const RootSecurityProfilePanel: React.FC = () => {
     try {
       const res = await fetch('/api/root-auth/profile', {
         method: 'PUT',
-        headers: authHeaders(),
+        credentials: 'include',
+        headers: { ...authHeaders(), 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({
           currentPassword: profPwd,
           name: profName,
@@ -215,7 +221,7 @@ export const RootSecurityProfilePanel: React.FC = () => {
           emergencyContactPhone: emPhone || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (!data.ok) {
         notify(data.error || 'Profile update failed.', 'error');
         return;

@@ -70,6 +70,7 @@ let pendingPgWrite: Promise<boolean> | null = null;
 let lastPgHydrateAt = 0;
 let lastPgVersion = 0;
 let lastPgLoadError: string | null = null;
+let lastPgSaveError: string | null = null;
 const cachedSandboxDbs = new Map<DemoIndustryKey, ErpDatabaseState>();
 
 function ensureStoreDir() {
@@ -91,17 +92,29 @@ export function getPersistenceStatus(): {
   mode:
     | 'POSTGRES_AUTHORITATIVE'
     | 'POSTGRES_LOAD_ERROR'
+    | 'POSTGRES_CONFIG_INVALID'
     | 'VERCEL_MISSING_DATABASE_URL'
     | 'LOCAL_DEV_STORE';
   pgVersion: number;
   lastLoadError: string | null;
+  lastSaveError: string | null;
 } {
   const cfg = loadAndValidateEnv();
+  if (cfg.databaseUrlInvalid) {
+    const diag = cfg.databaseUrlDiagnostics;
+    return {
+      mode: 'POSTGRES_CONFIG_INVALID',
+      pgVersion: 0,
+      lastLoadError: `DATABASE_URL is invalid (host=${diag.hostname || 'unparsed'}): ${diag.issues.join(' ')}`,
+      lastSaveError: lastPgSaveError,
+    };
+  }
   if (cfg.databaseUrl) {
     return {
       mode: lastPgLoadError ? 'POSTGRES_LOAD_ERROR' : 'POSTGRES_AUTHORITATIVE',
       pgVersion: lastPgVersion,
       lastLoadError: lastPgLoadError,
+      lastSaveError: lastPgSaveError,
     };
   }
   if (process.env.VERCEL === '1') {
@@ -109,9 +122,10 @@ export function getPersistenceStatus(): {
       mode: 'VERCEL_MISSING_DATABASE_URL',
       pgVersion: 0,
       lastLoadError: 'DATABASE_URL is missing on Vercel serverless runtime.',
+      lastSaveError: null,
     };
   }
-  return { mode: 'LOCAL_DEV_STORE', pgVersion: 0, lastLoadError: null };
+  return { mode: 'LOCAL_DEV_STORE', pgVersion: 0, lastLoadError: null, lastSaveError: null };
 }
 
 /**
@@ -235,12 +249,14 @@ export async function flushPendingPostgresWritesChecked(): Promise<{
     const saved = await pendingPgWrite;
     pendingPgWrite = null;
     if (!saved) {
-      return { ok: false, error: 'Database write returned false.' };
+      return { ok: false, error: lastPgSaveError || 'Database write returned false.' };
     }
     return { ok: true, version: lastPgVersion };
   } catch (err) {
     pendingPgWrite = null;
-    return { ok: false, error: err instanceof Error ? err.message : 'Database write failed.' };
+    const msg = err instanceof Error ? err.message : 'Database write failed.';
+    lastPgSaveError = msg;
+    return { ok: false, error: msg };
   }
 }
 
@@ -347,6 +363,15 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
   ensureStoreDir();
   const cfg = loadAndValidateEnv();
   const storePath = getStorePath();
+
+  // Fail closed immediately if DATABASE_URL is set to an invalid or placeholder URI (e.g. host "base").
+  // NEVER fall back to demo seed data, in-memory storage, or local JSON when DB config is broken.
+  if (cfg.databaseUrlInvalid) {
+    const diag = cfg.databaseUrlDiagnostics;
+    const msg = `[FATAL DB CONFIG ERROR] DATABASE_URL is invalid (host=${diag.hostname || 'unparsed'}): ${diag.issues.join(' ')}`;
+    lastPgLoadError = msg;
+    throw new Error(msg);
+  }
 
   let db: ErpDatabaseState | null = null;
   let loadedFromPostgres = false;
@@ -775,6 +800,7 @@ export function saveErpStore(db: ErpDatabaseState): void {
   if (cfg.databaseUrl) {
     // NEVER queue a destructive blind overwrite while initial load failed on an unverified DB connection
     if (lastPgLoadError) {
+      lastPgSaveError = lastPgLoadError;
       pendingPgWrite = Promise.resolve(false);
       return;
     }
@@ -788,11 +814,14 @@ export function saveErpStore(db: ErpDatabaseState): void {
         });
         if (res.ok) {
           lastPgVersion = res.version;
+          lastPgSaveError = null;
           cachedDb = res.mergedPayload;
           lastPgHydrateAt = Date.now();
           return true;
+        } else {
+          lastPgSaveError = ('error' in res && res.error) || 'PostgreSQL write failed.';
+          return false;
         }
-        return false;
       });
     lastPgHydrateAt = Date.now();
   }

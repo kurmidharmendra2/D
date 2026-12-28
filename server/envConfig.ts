@@ -4,6 +4,20 @@ import path from 'node:path';
 
 export type AppEnvironment = 'development' | 'staging' | 'production' | 'test';
 
+export interface DatabaseUrlDiagnostics {
+  configured: boolean;
+  valid: boolean;
+  protocol: string | null;
+  hostname: string | null;
+  port: number | null;
+  database: string | null;
+  hasUsername: boolean;
+  hasPassword: boolean;
+  isPooler: boolean;
+  sslModeParam: string | null;
+  issues: string[];
+}
+
 export interface ValidatedEnvConfig {
   appEnv: AppEnvironment;
   isProduction: boolean;
@@ -16,7 +30,10 @@ export interface ValidatedEnvConfig {
   sessionKeyVersion: string;
   previousSessionSecrets: string[];
   databaseUrl: string;
+  databaseUrlInvalid: boolean;
+  databaseUrlDiagnostics: DatabaseUrlDiagnostics;
   directDatabaseUrl: string;
+  directDatabaseUrlDiagnostics: DatabaseUrlDiagnostics;
   supabaseUrl: string;
   redisUrl: string;
   backupEncryptionKey: string;
@@ -27,11 +44,226 @@ export interface ValidatedEnvConfig {
   secretsMode: 'CONFIGURED' | 'EPHEMERAL_FALLBACK';
 }
 
+const INVALID_PLACEHOLDER_HOSTS = new Set([
+  'base',
+  'host',
+  'hostname',
+  'server',
+  'db',
+  'database',
+  'postgres',
+  'postgresql',
+  'supabase',
+  'your-host',
+  'your-db-host',
+  'your_host',
+  'example',
+  'example.com',
+  'placeholder',
+  'todo',
+  'changeme',
+  'change_me',
+  'replace_me',
+  'null',
+  'undefined',
+  'none',
+  'n/a',
+  'string',
+  'url',
+]);
+
+const PLACEHOLDER_DB_NAMES = new Set(['dbname', 'your-db', 'your_db', 'database_name', 'placeholder']);
+
+function stripWrappingQuotes(value: string): string {
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    return value.slice(1, -1).trim();
+  }
+  return value;
+}
+
 function cleanEnvValue(raw: string | undefined): string {
-  const v = (raw ?? '').trim();
+  const v = stripWrappingQuotes((raw ?? '').trim());
   if (!v) return '';
   if (v.startsWith('<') && v.endsWith('>')) return '';
   return v;
+}
+
+function isPlaceholderCredential(value: string): boolean {
+  const decoded = (() => {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  })().toLowerCase();
+  return (
+    !decoded ||
+    decoded === 'your-password' ||
+    decoded === 'your_password' ||
+    decoded === '[your-password]' ||
+    decoded === '<password>' ||
+    decoded === 'change_me' ||
+    decoded === 'replace_me' ||
+    (decoded.startsWith('[') && decoded.endsWith(']')) ||
+    (decoded.startsWith('<') && decoded.endsWith('>'))
+  );
+}
+
+function isValidDnsOrIpHost(hostname: string): boolean {
+  if (!hostname) return false;
+  // IPv6 literal wrapped in brackets
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    const inner = hostname.slice(1, -1);
+    return /^[0-9a-f:]+$/i.test(inner) && inner.includes(':');
+  }
+  // IPv4 literal
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) {
+    return hostname.split('.').every((oct) => {
+      const n = Number(oct);
+      return Number.isInteger(n) && n >= 0 && n <= 255;
+    });
+  }
+  if (hostname === 'localhost') return true;
+  if (!hostname.includes('.')) return false;
+  if (hostname.length > 253) return false;
+  return hostname.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}
+
+/**
+ * Safely parses and validates a PostgreSQL connection string using Node.js URL.
+ * NEVER returns or logs the raw URL, username, or password.
+ */
+export function validateDatabaseUrl(rawInput: string | undefined, varName = 'DATABASE_URL'): DatabaseUrlDiagnostics {
+  const raw = stripWrappingQuotes((rawInput ?? '').trim());
+  const empty: DatabaseUrlDiagnostics = {
+    configured: false,
+    valid: false,
+    protocol: null,
+    hostname: null,
+    port: null,
+    database: null,
+    hasUsername: false,
+    hasPassword: false,
+    isPooler: false,
+    sslModeParam: null,
+    issues: [],
+  };
+
+  if (!raw || (raw.startsWith('<') && raw.endsWith('>'))) {
+    return { ...empty, issues: [`${varName} is not configured.`] };
+  }
+
+  const issues: string[] = [];
+  if (/^(?:DATABASE_URL|DIRECT_DATABASE_URL|POSTGRES_URL)\s*=/i.test(raw)) {
+    issues.push(`${varName} value starts with an environment key prefix. Paste only the postgres:// or postgresql:// URI.`);
+    return { ...empty, configured: true, issues };
+  }
+
+  if (/[\r\n\t ]/.test(raw)) {
+    issues.push(`${varName} contains whitespace or newline characters.`);
+    return { ...empty, configured: true, issues };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    issues.push(
+      `${varName} is not a valid URL. If the password contains special characters (@, :, #, /, ?), URL-encode them.`
+    );
+    return { ...empty, configured: true, issues };
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+    issues.push(`${varName} protocol must be postgres: or postgresql: (received ${protocol || 'empty'}).`);
+  }
+
+  const hostname = parsed.hostname.trim().toLowerCase();
+  if (!hostname) {
+    issues.push(`${varName} hostname is missing.`);
+  } else if (INVALID_PLACEHOLDER_HOSTS.has(hostname)) {
+    issues.push(
+      `${varName} hostname "${hostname}" is an invalid placeholder host. Set a real Supabase PostgreSQL pooler or database hostname.`
+    );
+  } else if (/[\[\]<>]/.test(hostname) && !(hostname.startsWith('[') && hostname.endsWith(']'))) {
+    issues.push(`${varName} hostname contains invalid placeholder brackets.`);
+  } else if (!isValidDnsOrIpHost(hostname)) {
+    issues.push(`${varName} hostname "${hostname}" is not a valid PostgreSQL DNS hostname or IP address.`);
+  } else if (process.env.VERCEL === '1' && (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]')) {
+    issues.push(`${varName} points to loopback host "${hostname}", which is unreachable from Vercel serverless functions.`);
+  }
+
+  let port: number | null = null;
+  if (parsed.port) {
+    if (!/^\d+$/.test(parsed.port)) {
+      issues.push(`${varName} port must be numeric.`);
+    } else {
+      const p = Number(parsed.port);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        issues.push(`${varName} port ${p} is out of valid range (1-65535).`);
+      } else {
+        port = p;
+      }
+    }
+  } else {
+    port = 5432;
+  }
+
+  let database: string | null = null;
+  const rawDbPath = parsed.pathname.replace(/^\/+/, '');
+  if (!rawDbPath) {
+    issues.push(`${varName} database name is missing (expected path like /postgres).`);
+  } else {
+    try {
+      const decodedDb = decodeURIComponent(rawDbPath).trim();
+      if (!decodedDb || !/^[A-Za-z0-9_.\-]+$/.test(decodedDb)) {
+        issues.push(`${varName} database name is invalid.`);
+      } else if (PLACEHOLDER_DB_NAMES.has(decodedDb.toLowerCase())) {
+        issues.push(`${varName} database name "${decodedDb}" is a placeholder.`);
+      } else {
+        database = decodedDb;
+      }
+    } catch {
+      issues.push(`${varName} database name could not be URL-decoded.`);
+    }
+  }
+
+  const hasUsername = Boolean(parsed.username);
+  const hasPassword = Boolean(parsed.password);
+  if (!hasUsername) {
+    issues.push(`${varName} is missing a database username.`);
+  } else if (isPlaceholderCredential(parsed.username)) {
+    issues.push(`${varName} contains a placeholder username.`);
+  }
+  if (!hasPassword) {
+    issues.push(`${varName} is missing a database password.`);
+  } else if (isPlaceholderCredential(parsed.password)) {
+    issues.push(`${varName} contains a placeholder password (replace [YOUR-PASSWORD] with your real database password).`);
+  }
+
+  const sslModeParam = parsed.searchParams.get('sslmode')?.trim().toLowerCase() || null;
+  const isPooler =
+    Boolean(hostname && hostname.endsWith('.pooler.supabase.com')) ||
+    parsed.searchParams.get('pgbouncer')?.toLowerCase() === 'true' ||
+    port === 6543;
+
+  return {
+    configured: true,
+    valid: issues.length === 0,
+    protocol: protocol || null,
+    hostname: hostname || null,
+    port,
+    database,
+    hasUsername,
+    hasPassword,
+    isPooler,
+    sslModeParam,
+    issues,
+  };
 }
 
 function isWeakPlaceholder(value: string): boolean {
@@ -157,6 +389,10 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
   const rawSigningSecret = cleanEnvValue(process.env.SIGNING_PRIVATE_KEY) || rawSigningRef;
   const rawPrevSecrets = cleanEnvValue(process.env.SESSION_PREVIOUS_SECRETS);
 
+  const databaseUrlDiagnostics = validateDatabaseUrl(rawDatabaseUrl, 'DATABASE_URL');
+  const directDatabaseUrlDiagnostics = validateDatabaseUrl(rawDirectDatabaseUrl, 'DIRECT_DATABASE_URL');
+  const databaseUrlInvalid = databaseUrlDiagnostics.configured && !databaseUrlDiagnostics.valid;
+
   const enforceStrictSecrets =
     cleanEnvValue(process.env.STRICT_PRODUCTION_SECRETS).toLowerCase() === 'true';
 
@@ -164,10 +400,7 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
     Boolean(rawSessionSecret) && !isWeakPlaceholder(rawSessionSecret) && rawSessionSecret.length >= 32;
   const hasValidBackupKey =
     Boolean(rawBackupKey) && !isWeakPlaceholder(rawBackupKey) && rawBackupKey.length >= 32;
-  const hasValidDatabaseUrl =
-    Boolean(rawDatabaseUrl) &&
-    !isWeakPlaceholder(rawDatabaseUrl) &&
-    /^postgres(?:ql)?:\/\//i.test(rawDatabaseUrl);
+  const hasValidDatabaseUrl = databaseUrlDiagnostics.valid;
 
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -183,9 +416,12 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
     else if (isProduction || appEnv === 'staging') warnings.push(msg);
   }
   if (!hasValidDatabaseUrl) {
-    const msg = 'DATABASE_URL must be configured with a valid postgres:// or postgresql:// connection string in production.';
+    const detail = databaseUrlDiagnostics.issues.join(' ');
+    const msg = databaseUrlInvalid
+      ? `DATABASE_URL is invalid (host=${databaseUrlDiagnostics.hostname || 'unparsed'}): ${detail}`
+      : 'DATABASE_URL must be configured with a valid postgres:// or postgresql:// connection string in production.';
     if (enforceStrictSecrets) errors.push(msg);
-    else if (isProduction || appEnv === 'staging') warnings.push(msg);
+    else if (databaseUrlInvalid || isProduction || appEnv === 'staging') warnings.push(msg);
   }
 
   let normalizedSuperDevEmail = rawSuperDevEmail;
@@ -257,8 +493,12 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
     sessionSecret,
     sessionKeyVersion,
     previousSessionSecrets,
-    databaseUrl: rawDatabaseUrl,
-    directDatabaseUrl: rawDirectDatabaseUrl,
+    // Keep only validated DATABASE_URL; invalid values are flagged via databaseUrlInvalid for fail-closed handling
+    databaseUrl: databaseUrlDiagnostics.valid ? rawDatabaseUrl : '',
+    databaseUrlInvalid,
+    databaseUrlDiagnostics,
+    directDatabaseUrl: directDatabaseUrlDiagnostics.valid ? rawDirectDatabaseUrl : '',
+    directDatabaseUrlDiagnostics,
     supabaseUrl: cleanEnvValue(process.env.SUPABASE_URL),
     redisUrl: cleanEnvValue(process.env.REDIS_URL),
     backupEncryptionKey,
@@ -271,8 +511,13 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
 
   if (!startupLogged) {
     startupLogged = true;
+    const dbLog = databaseUrlDiagnostics.valid
+      ? `POSTGRES_VALID(host=${databaseUrlDiagnostics.hostname},port=${databaseUrlDiagnostics.port},pooler=${databaseUrlDiagnostics.isPooler})`
+      : databaseUrlInvalid
+        ? `POSTGRES_INVALID(host=${databaseUrlDiagnostics.hostname || 'unparsed'})`
+        : 'LOCAL_DEV_STORE';
     console.info(
-      `[Dharmendra ERP Startup] Env=${appEnv} | Strict=${enforceStrictSecrets} | Secrets=${secretsMode} | SessionKey=${sessionKeyVersion} | Db=${rawDatabaseUrl ? 'POSTGRES_CONFIGURED' : 'LOCAL_DEV_STORE'} | RateLimit=${cachedConfig.redisUrl ? 'REDIS_CONFIGURED' : 'MEMORY_DEV_FALLBACK'} | DailyRootPwd=REMOVED`
+      `[Dharmendra ERP Startup] Env=${appEnv} | Strict=${enforceStrictSecrets} | Secrets=${secretsMode} | SessionKey=${sessionKeyVersion} | Db=${dbLog} | RateLimit=${cachedConfig.redisUrl ? 'REDIS_CONFIGURED' : 'MEMORY_DEV_FALLBACK'} | DailyRootPwd=REMOVED`
     );
     if (process.env.VERCEL === '1' && !hasValidSessionSecret) {
       console.error(

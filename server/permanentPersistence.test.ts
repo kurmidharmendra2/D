@@ -211,7 +211,7 @@ async function run() {
     passed++;
 
     // 4. Verify unreachable DATABASE_URL on VERCEL=1 refuses to seed demo data (prevents wiping real DB!)
-    process.env.DATABASE_URL = 'postgresql://invalid:invalid@127.0.0.1:1/erp_unreachable';
+    process.env.DATABASE_URL = 'postgresql://invalid:invalid@db.unreachable.invalid:5432/erp_unreachable';
     process.env.PG_SSL_MODE = 'disable';
     process.env.VERCEL = '1';
     clearEnvCache();

@@ -5,7 +5,7 @@ import {
   flushPendingPostgresWrites,
   refreshStoreFromPostgresIfStale,
 } from './app.ts';
-import { classifyServerError, resolveRequestId, sanitizeErrorForLog } from './apiResponse.ts';
+import { buildErrorEnvelope, classifyServerError, resolveRequestId, sanitizeErrorForLog } from './apiResponse.ts';
 
 let cachedApp: ReturnType<typeof createExpressApp> | null = null;
 let cachedAppInitError: unknown = null;
@@ -36,14 +36,14 @@ function writeJsonFallback(
   err: unknown,
   area: string
 ): void {
-  const requestId = resolveRequestId(req);
+  const errorId = resolveRequestId(req);
   const classified = classifyServerError(err);
   console.error(
     JSON.stringify({
       ts: new Date().toISOString(),
       scope: 'erp_vercel_handler_error',
       area,
-      requestId,
+      errorId,
       method: req.method,
       path: String(req.url || '').split('?')[0],
       status: classified.status,
@@ -56,15 +56,7 @@ function writeJsonFallback(
     res.statusCode = classified.status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    res.end(
-      JSON.stringify({
-        ok: false,
-        success: false,
-        code: classified.code,
-        error: classified.message,
-        requestId,
-      })
-    );
+    res.end(JSON.stringify(buildErrorEnvelope(classified.code, classified.message, errorId)));
   } catch {
     // Response stream already closed
   }
@@ -114,16 +106,11 @@ export default async function handler(req: Request, res: Response): Promise<void
           return;
         }
         if (!res.headersSent) {
+          const errorId = resolveRequestId(req);
           res.statusCode = 404;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(
-            JSON.stringify({
-              ok: false,
-              success: false,
-              code: 'NOT_FOUND',
-              error: 'API endpoint not found.',
-            })
-          );
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+          res.end(JSON.stringify(buildErrorEnvelope('NOT_FOUND', 'API endpoint not found.', errorId)));
         }
         done();
       });

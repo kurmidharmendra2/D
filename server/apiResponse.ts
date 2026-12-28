@@ -7,6 +7,12 @@ export interface ClassifiedApiError {
   message: string;
 }
 
+export interface ApiErrorObject {
+  code: string;
+  message: string;
+  errorId: string;
+}
+
 const STATUS_CODE_MAP = new Map<number, string>([
   [400, 'BAD_REQUEST'],
   [401, 'AUTH_REQUIRED'],
@@ -18,7 +24,7 @@ const STATUS_CODE_MAP = new Map<number, string>([
   [422, 'UNPROCESSABLE_ENTITY'],
   [423, 'ACCOUNT_LOCKED'],
   [429, 'RATE_LIMITED'],
-  [500, 'INTERNAL_ERROR'],
+  [500, 'SERVER_ERROR'],
   [501, 'NOT_IMPLEMENTED'],
   [502, 'UPSTREAM_ERROR'],
   [503, 'SERVICE_UNAVAILABLE'],
@@ -126,6 +132,23 @@ export function classifyServerError(err: unknown): ClassifiedApiError {
         'Required database tables or columns are missing. Apply Supabase migrations 011_vercel_runtime_state.sql and 012_permanent_org_persistence.sql.',
     };
   }
+  // Invalid or placeholder DATABASE_URL (e.g. ENOTFOUND base, malformed URI, missing credentials)
+  if (msg.includes('FATAL DB CONFIG ERROR')) {
+    return {
+      status: 503,
+      code: 'DB_CONFIG_INVALID',
+      message:
+        'DATABASE_URL configuration is invalid or uses a placeholder hostname. Update DATABASE_URL in Vercel Environment Variables with your real Supabase PostgreSQL pooler URI and redeploy.',
+    };
+  }
+  if (/ENOTFOUND\s+base\b/i.test(msg)) {
+    return {
+      status: 503,
+      code: 'DB_CONFIG_INVALID',
+      message:
+        'PostgreSQL hostname "base" is invalid and cannot be resolved. Replace DATABASE_URL in Vercel Environment Variables with your real Supabase PostgreSQL pooler URI and redeploy.',
+    };
+  }
   // PostgreSQL connectivity / timeout / pooler exhaustion
   if (
     /FATAL DB LOAD ERROR|FATAL PRODUCTION DB ERROR|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|ECONNRESET|Connection terminated|57P01|08006|08001|53300/i.test(
@@ -148,8 +171,26 @@ export function classifyServerError(err: unknown): ClassifiedApiError {
   }
   return {
     status: 500,
-    code: 'INTERNAL_ERROR',
+    code: 'SERVER_ERROR',
     message: 'An unexpected server error occurred. Please retry or contact your administrator.',
+  };
+}
+
+export function buildErrorEnvelope(code: string, message: string, errorId: string): {
+  ok: false;
+  success: false;
+  error: ApiErrorObject;
+  code: string;
+  errorId: string;
+  message: string;
+} {
+  return {
+    ok: false,
+    success: false,
+    error: { code, message, errorId },
+    code,
+    errorId,
+    message,
   };
 }
 
@@ -158,16 +199,11 @@ export function sendApiError(
   status: number,
   code: string,
   message: string,
-  requestId?: string
+  errorId?: string
 ): void {
   if (res.headersSent) return;
-  res.status(status).json({
-    ok: false,
-    success: false,
-    code,
-    error: message,
-    ...(requestId ? { requestId } : {}),
-  });
+  const resolvedId = errorId || crypto.randomUUID();
+  res.status(status).json(buildErrorEnvelope(code, message, resolvedId));
 }
 
 export function sendClassifiedApiError(
@@ -176,14 +212,14 @@ export function sendClassifiedApiError(
   err: unknown,
   scope: string
 ): void {
-  const requestId = resolveRequestId(req);
+  const errorId = resolveRequestId(req);
   const classified = classifyServerError(err);
   console.error(
     JSON.stringify({
       ts: new Date().toISOString(),
       scope: 'erp_api_error',
       area: scope,
-      requestId,
+      errorId,
       method: req.method,
       path: req.originalUrl?.split('?')[0] || req.path || '',
       status: classified.status,
@@ -191,7 +227,7 @@ export function sendClassifiedApiError(
       detail: sanitizeErrorForLog(err),
     })
   );
-  sendApiError(res, classified.status, classified.code, classified.message, requestId);
+  sendApiError(res, classified.status, classified.code, classified.message, errorId);
 }
 
 /**
@@ -207,11 +243,13 @@ export function asyncHandler<Req extends express.Request = express.Request>(
 }
 
 /**
- * Normalizes every JSON response emitted under /api to consistently include `success` (true/false)
- * and `code` on failures while preserving `ok` and all existing response fields for full compatibility.
+ * Normalizes every JSON response emitted under /api to the consistent contract:
+ *   Success: { success: true, ok: true, data: ..., message: ... , ...existingFields }
+ *   Failure: { success: false, ok: false, error: { code, message, errorId }, code, errorId, message }
+ * Preserves existing fields for full backward compatibility across all ERP modules.
  */
 export function installJsonResponseNormalizer(app: express.Express): void {
-  app.use('/api', (_req, res, next) => {
+  app.use('/api', (req, res, next) => {
     const origJson = res.json.bind(res);
     res.json = ((body: unknown) => {
       if (body && typeof body === 'object' && !Array.isArray(body)) {
@@ -223,20 +261,41 @@ export function installJsonResponseNormalizer(app: express.Express): void {
             : typeof record.success === 'boolean'
               ? record.success
               : statusCode < 400;
-        const normalized: Record<string, unknown> = { ...record };
-        if (typeof normalized.ok !== 'boolean') {
-          normalized.ok = inferredOk;
-        }
-        if (typeof normalized.success !== 'boolean') {
-          normalized.success = inferredOk;
-        }
+
         if (!inferredOk) {
-          if (typeof normalized.code !== 'string' || !normalized.code.trim()) {
-            normalized.code = STATUS_CODE_MAP.get(statusCode) || 'API_ERROR';
-          }
-          if (typeof normalized.error !== 'string' || !normalized.error.trim()) {
-            normalized.error = 'Request failed. Please retry.';
-          }
+          const existingErr = record.error;
+          const isErrObj = Boolean(existingErr && typeof existingErr === 'object' && !Array.isArray(existingErr));
+          const errObj = isErrObj ? (existingErr as Record<string, unknown>) : null;
+          const code =
+            (typeof errObj?.code === 'string' && errObj.code.trim()) ||
+            (typeof record.code === 'string' && record.code.trim()) ||
+            STATUS_CODE_MAP.get(statusCode) ||
+            'SERVER_ERROR';
+          const message =
+            (typeof errObj?.message === 'string' && errObj.message.trim()) ||
+            (typeof existingErr === 'string' && existingErr.trim()) ||
+            (typeof record.message === 'string' && record.message.trim()) ||
+            'Request failed. Please retry.';
+          const errorId =
+            (typeof errObj?.errorId === 'string' && errObj.errorId.trim()) ||
+            (typeof record.errorId === 'string' && record.errorId.trim()) ||
+            (typeof record.requestId === 'string' && record.requestId.trim()) ||
+            resolveRequestId(req);
+
+          return origJson({
+            ...record,
+            ...buildErrorEnvelope(code, message, errorId),
+          });
+        }
+
+        const normalized: Record<string, unknown> = { ...record };
+        normalized.ok = true;
+        normalized.success = true;
+        if (!('data' in normalized)) {
+          normalized.data = {};
+        }
+        if (typeof normalized.message !== 'string' || !normalized.message.trim()) {
+          normalized.message = 'Operation completed';
         }
         return origJson(normalized);
       }

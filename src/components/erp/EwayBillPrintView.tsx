@@ -20,6 +20,7 @@ import {
   type EwayBillRecord,
 } from '../../config/enterprisePlatform.config';
 import { QrCodeSvg } from './QrCodeSvg';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 function BarcodeBarsSvg({ value, height = 42 }: { value: string; height?: number }) {
   const safe = value || 'UNVERIFIED-DRAFT';
@@ -101,9 +102,10 @@ export const EwayBillPrintView: React.FC = () => {
     setError('');
     try {
       const res = await fetch(`/api/erp/eway-bills?orgId=${encodeURIComponent(activeOrgId)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ bills?: EwayBillRecord[] }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Unable to load E-Way Bills.');
       } else {
@@ -144,10 +146,15 @@ export const EwayBillPrintView: React.FC = () => {
     try {
       const res = await fetch('/api/erp/eway-bills', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({ ...form, orgId: activeOrgId }),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ bill?: EwayBillRecord }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Failed to save E-Way Bill record.');
         return;

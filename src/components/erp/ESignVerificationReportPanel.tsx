@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Download, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
 import { INTERNAL_ESIGN_NOTICE, type ESignRecord } from '../../config/esign.config';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 export const ESignVerificationReportPanel: React.FC = () => {
   const { authToken, activeOrgId } = useErp();
@@ -13,9 +14,10 @@ export const ESignVerificationReportPanel: React.FC = () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/erp/esign/records?orgId=${encodeURIComponent(activeOrgId)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ records?: ESignRecord[] }>(res);
       if (res.ok && json.ok) {
         setRecords(Array.isArray(json.records) ? json.records : []);
       }

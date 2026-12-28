@@ -23,6 +23,7 @@ import {
   signOutUser,
   testConnection,
 } from '../lib/firebase';
+import { parseApiResponse } from '../utils/safeFetchJson';
 import {
   HCQS_200_API_SLOTS,
   HCQS_200_BOM_ITEMS,
@@ -2332,7 +2333,8 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       const resp = await fetch('/api/integrations/shopify/sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({
           storeUrl: workspace.shopifyStoreUrl,
           items: materials.map((m) => ({
@@ -2344,15 +2346,15 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           })),
         }),
       });
-      const data = await resp.json();
-      if (!data.ok) throw new Error('Shopify sync failed');
+      const data = await parseApiResponse<{ syncedAt?: string; summary?: string }>(resp);
+      if (!resp.ok || !data.ok) throw new Error(data.error || 'Shopify sync failed');
 
       await updateDoc(doc(db, 'workspaces', workspace.id), {
         lastSyncAt: data.syncedAt,
         updatedAt: serverTimestamp(),
       });
-      await logActivity('Shopify', 'Storefront SKU Sync', data.summary, 'Success');
-      showToast(data.summary, 'success');
+      await logActivity('Shopify', 'Storefront SKU Sync', data.summary || 'Synced', 'Success');
+      showToast(data.summary || 'Shopify sync completed.', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Shopify sync error', 'error');
     }
@@ -2375,7 +2377,8 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const resp = await fetch('/api/integrations/quickbooks/sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({
           companyName: workspace.quickbooksCompany,
           purchaseOrders: pendingPos.map((p) => ({
@@ -2387,8 +2390,8 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           totalInventoryValue,
         }),
       });
-      const data = await resp.json();
-      if (!data.ok) throw new Error('QuickBooks sync failed');
+      const data = await parseApiResponse<{ syncedAt?: string; journalRef?: string; summary?: string }>(resp);
+      if (!resp.ok || !data.ok) throw new Error(data.error || 'QuickBooks sync failed');
 
       for (const po of pendingPos) {
         await updateDoc(doc(db, 'purchaseOrders', po.id), {
@@ -2401,8 +2404,8 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         lastSyncAt: data.syncedAt,
         updatedAt: serverTimestamp(),
       });
-      await logActivity('QuickBooks', `Journal ${data.journalRef}`, data.summary, 'Success');
-      showToast(data.summary, 'success');
+      await logActivity('QuickBooks', `Journal ${data.journalRef || ''}`, data.summary || 'Synced', 'Success');
+      showToast(data.summary || 'QuickBooks sync completed.', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'QuickBooks sync error', 'error');
     }
@@ -2417,7 +2420,8 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       const resp = await fetch('/api/alerts/email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify({
           recipient,
           workspaceName: headerConfig?.appTitle || workspace.name,
@@ -2425,14 +2429,14 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           expiringLots,
         }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse<{ subject?: string; mailtoUrl?: string; previewText?: string }>(resp);
       if (!resp.ok || !data.ok) {
         throw new Error(data.error || 'Failed to dispatch alert email');
       }
       await logActivity(
         'EmailAlert',
         `Dispatched to ${recipient}`,
-        data.subject,
+        data.subject || 'Urgent reorder alert',
         shortages.length > 0 ? 'Warning' : 'Success'
       );
       showToast(`Urgent reorder alert sent for ${recipient}.`, 'success');

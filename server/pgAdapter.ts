@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Decimal from 'decimal.js';
 import pg from 'pg';
-import { loadAndValidateEnv } from './envConfig.ts';
+import { loadAndValidateEnv, validateDatabaseUrl, type DatabaseUrlDiagnostics } from './envConfig.ts';
 
 const { Pool } = pg;
 
@@ -26,6 +26,8 @@ export interface PgReadinessStatus {
   databaseUrlConfigured: boolean;
   directUrlConfigured: boolean;
   supabaseConfigured: boolean;
+  databaseConfig: DatabaseUrlDiagnostics;
+  directDatabaseConfig?: DatabaseUrlDiagnostics;
   migrationsDirectory: string;
   requiredMigrations: string[];
   lastError?: string;
@@ -57,20 +59,22 @@ function resolveSslCa(): string | undefined {
   return undefined;
 }
 
-function stripSslModeIfOverridden(connectionString: string): string {
-  const mode = (process.env.PG_SSL_MODE || '').trim().toLowerCase();
-  if (!mode && !process.env.PG_SSL_CA) return connectionString;
+function formatDbConfigError(varName: string, diag: DatabaseUrlDiagnostics): string {
+  const hostLabel = diag.hostname || 'unparsed';
+  const detail = diag.issues.join(' ');
+  return `[FATAL DB CONFIG ERROR] ${varName} is invalid (host=${hostLabel}): ${detail}`;
+}
+
+function safeDecodeURIComponent(value: string): string {
   try {
-    const url = new URL(connectionString);
-    url.searchParams.delete('sslmode');
-    return url.toString();
+    return decodeURIComponent(value);
   } catch {
-    return connectionString;
+    return value;
   }
 }
 
 function buildSslOption(
-  connectionString: string
+  diag: DatabaseUrlDiagnostics
 ): false | { rejectUnauthorized: boolean; ca?: string } {
   const mode = (process.env.PG_SSL_MODE || '').trim().toLowerCase();
   const ca = resolveSslCa();
@@ -79,13 +83,62 @@ function buildSslOption(
   if (mode === 'require-no-verify' || mode === 'no-verify') {
     return { rejectUnauthorized: false };
   }
-  if (/localhost|127\.0\.0\.1/i.test(connectionString) && mode !== 'require' && mode !== 'verify-full') {
+  const urlSslMode = diag.sslModeParam;
+  if (urlSslMode === 'disable' && mode !== 'require' && mode !== 'verify-full') {
+    return false;
+  }
+  if (urlSslMode === 'no-verify' && mode !== 'require' && mode !== 'verify-full') {
+    return { rejectUnauthorized: false };
+  }
+  const isLoopback =
+    diag.hostname === 'localhost' || diag.hostname === '127.0.0.1' || diag.hostname === '[::1]';
+  if (isLoopback && mode !== 'require' && mode !== 'verify-full' && urlSslMode !== 'require' && urlSslMode !== 'verify-full') {
     return false;
   }
   return { rejectUnauthorized: true };
 }
 
+/**
+ * Builds an explicit pg.ClientConfig from a validated PostgreSQL URL without passing raw
+ * connectionString query params (like pgbouncer=true or statement_timeout) to Supavisor
+ * Transaction Pooler, and avoids pg-connection-string sslmode alias overrides.
+ */
+function buildExplicitClientConfig(
+  connectionString: string,
+  varName: string,
+  overrides: {
+    connectionTimeoutMillis: number;
+    query_timeout?: number;
+    application_name: string;
+  }
+): pg.ClientConfig {
+  const diag = validateDatabaseUrl(connectionString, varName);
+  if (!diag.valid || !diag.hostname || !diag.database) {
+    throw new Error(formatDbConfigError(varName, diag));
+  }
+  const parsed = new URL(connectionString);
+  const rawHost = parsed.hostname;
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+  return {
+    host,
+    port: diag.port ?? 5432,
+    database: diag.database,
+    user: safeDecodeURIComponent(parsed.username),
+    password: safeDecodeURIComponent(parsed.password),
+    ssl: buildSslOption(diag),
+    connectionTimeoutMillis: overrides.connectionTimeoutMillis,
+    ...(overrides.query_timeout ? { query_timeout: overrides.query_timeout } : {}),
+    application_name: overrides.application_name,
+  };
+}
+
 function enhancePgErrorHint(sanitized: string): string {
+  if (/ENOTFOUND\s+base\b/i.test(sanitized)) {
+    return `${sanitized} (Hint: DATABASE_URL resolves to invalid placeholder host "base". Set the real Supabase PostgreSQL pooler URI in Vercel Environment Variables and redeploy.)`;
+  }
+  if (/ENOTFOUND/i.test(sanitized)) {
+    return `${sanitized} (Hint: Verify the hostname in DATABASE_URL and use the Supabase Transaction/Session Pooler URI for IPv4 serverless runtimes.)`;
+  }
   if (/SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_GET_ISSUER_CERT/i.test(sanitized)) {
     return `${sanitized} (Hint: set PG_SSL_CA or PG_SSL_MODE=require-no-verify for Supabase pooler TLS)`;
   }
@@ -94,6 +147,12 @@ function enhancePgErrorHint(sanitized: string): string {
 
 export function getPgPool(): pg.Pool | null {
   const cfg = loadAndValidateEnv();
+  if (cfg.databaseUrlInvalid) {
+    const errMsg = formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics);
+    lastConnectionStatus = 'ERROR';
+    lastConnectionError = sanitizePgError(errMsg);
+    throw new Error(errMsg);
+  }
   if (!cfg.databaseUrl) return null;
   if (activePool) return activePool;
 
@@ -102,14 +161,17 @@ export function getPgPool(): pg.Pool | null {
   const maxParsed = Number(process.env.PG_POOL_MAX || defaultPoolMax);
   const max = Number.isInteger(maxParsed) && maxParsed >= 1 && maxParsed <= 100 ? maxParsed : Number(defaultPoolMax);
 
+  const clientConfig = buildExplicitClientConfig(cfg.databaseUrl, 'DATABASE_URL', {
+    connectionTimeoutMillis: 10_000,
+    query_timeout: 15_000,
+    application_name: isVercel ? 'dharmendra-erp-vercel' : 'dharmendra-erp-server',
+  });
+
   activePool = new Pool({
-    connectionString: stripSslModeIfOverridden(cfg.databaseUrl),
-    ssl: buildSslOption(cfg.databaseUrl),
+    ...clientConfig,
     max,
     idleTimeoutMillis: isVercel ? 10_000 : 30_000,
-    connectionTimeoutMillis: 10_000,
     allowExitOnIdle: isVercel,
-    application_name: isVercel ? 'dharmendra-erp-vercel' : 'dharmendra-erp-server',
   });
   activePool.on('error', (err) => {
     lastConnectionStatus = 'ERROR';
@@ -127,6 +189,13 @@ export async function closePgPool(): Promise<void> {
 }
 
 export async function checkPostgresHealth(): Promise<{ ok: boolean; latencyMs?: number; error?: string }> {
+  const cfg = loadAndValidateEnv();
+  if (cfg.databaseUrlInvalid) {
+    const safeErr = sanitizePgError(formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics));
+    lastConnectionStatus = 'ERROR';
+    lastConnectionError = safeErr;
+    return { ok: false, error: safeErr };
+  }
   const pool = getPgPool();
   if (!pool) {
     lastConnectionStatus = 'UNKNOWN';
@@ -160,6 +229,17 @@ export interface PgSchemaCheckResult {
  * Non-destructive schema readiness check for /api/health?checkDb=1 diagnostics.
  */
 export async function getPostgresSchemaCheck(): Promise<PgSchemaCheckResult> {
+  const cfg = loadAndValidateEnv();
+  if (cfg.databaseUrlInvalid) {
+    return {
+      checked: false,
+      runtimeStateTable: false,
+      organisationsRegistryTable: false,
+      usersRegistryTable: false,
+      coreOrganisationsTable: false,
+      error: sanitizePgError(formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics)),
+    };
+  }
   const pool = getPgPool();
   if (!pool) {
     return {
@@ -207,7 +287,11 @@ export async function getPostgresSchemaCheck(): Promise<PgSchemaCheckResult> {
 export function getPostgresReadinessStatus(): PgReadinessStatus {
   const cfg = loadAndValidateEnv();
   let driverStatus: PgReadinessStatus['driverStatus'] = 'PENDING_CREDENTIALS';
-  if (cfg.databaseUrl) {
+  let effectiveLastError = lastConnectionError;
+  if (cfg.databaseUrlInvalid) {
+    driverStatus = 'CONNECTION_ERROR';
+    effectiveLastError = sanitizePgError(formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics));
+  } else if (cfg.databaseUrl) {
     driverStatus =
       lastConnectionStatus === 'CONNECTED'
         ? 'CONNECTED'
@@ -220,9 +304,13 @@ export function getPostgresReadinessStatus(): PgReadinessStatus {
     databaseUrlConfigured: Boolean(cfg.databaseUrl),
     directUrlConfigured: Boolean(cfg.directDatabaseUrl),
     supabaseConfigured: Boolean(cfg.supabaseUrl),
+    databaseConfig: cfg.databaseUrlDiagnostics,
+    ...(cfg.directDatabaseUrlDiagnostics.configured
+      ? { directDatabaseConfig: cfg.directDatabaseUrlDiagnostics }
+      : {}),
     migrationsDirectory: 'supabase/migrations',
     requiredMigrations: [...REQUIRED_PG_MIGRATIONS],
-    ...(lastConnectionError ? { lastError: lastConnectionError } : {}),
+    ...(effectiveLastError ? { lastError: effectiveLastError } : {}),
     pitrGuidance:
       'Enable WAL archiving / Point-in-Time Recovery (PITR) in Supabase Pro+ (or your managed PostgreSQL provider). Free tiers do not guarantee PITR.',
   };
@@ -261,17 +349,25 @@ export async function runPostgresMigrations(options?: {
   }
 
   const cfg = loadAndValidateEnv();
+  if (cfg.directDatabaseUrlDiagnostics.configured && !cfg.directDatabaseUrlDiagnostics.valid) {
+    throw new Error(formatDbConfigError('DIRECT_DATABASE_URL', cfg.directDatabaseUrlDiagnostics));
+  }
+  if (!cfg.directDatabaseUrl && cfg.databaseUrlInvalid) {
+    throw new Error(formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics));
+  }
   const migrationConnStr = cfg.directDatabaseUrl || cfg.databaseUrl;
+  const migrationVarName = cfg.directDatabaseUrl ? 'DIRECT_DATABASE_URL' : 'DATABASE_URL';
   if (!migrationConnStr) {
     throw new Error('DIRECT_DATABASE_URL or DATABASE_URL is required to run PostgreSQL migrations.');
   }
 
-  const client = new pg.Client({
-    connectionString: stripSslModeIfOverridden(migrationConnStr),
-    ssl: buildSslOption(migrationConnStr),
-    connectionTimeoutMillis: 15_000,
-    application_name: 'dharmendra-erp-migrator',
-  });
+  const client = new pg.Client(
+    buildExplicitClientConfig(migrationConnStr, migrationVarName, {
+      connectionTimeoutMillis: 15_000,
+      query_timeout: 60_000,
+      application_name: 'dharmendra-erp-migrator',
+    })
+  );
 
   const applied: string[] = [];
   const skipped: string[] = [];

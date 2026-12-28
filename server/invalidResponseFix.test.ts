@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import { createExpressApp, ensureAppReady } from './app.ts';
-import { clearEnvCache } from './envConfig.ts';
+import { clearEnvCache, validateDatabaseUrl } from './envConfig.ts';
 import { initializeErpStore, resetStoreCacheForTests } from './erpStore.ts';
 import { classifyServerError, sanitizeErrorForLog } from './apiResponse.ts';
 import { parseApiResponse } from '../src/utils/safeFetchJson.ts';
@@ -85,11 +85,61 @@ async function main() {
   assert.equal(bigErr.status, 413);
   assert.equal(bigErr.code, 'PAYLOAD_TOO_LARGE');
 
+  const dbConfigErr = classifyServerError(
+    new Error('[FATAL DB CONFIG ERROR] DATABASE_URL is invalid (host=base): placeholder host')
+  );
+  assert.equal(dbConfigErr.status, 503);
+  assert.equal(dbConfigErr.code, 'DB_CONFIG_INVALID');
+
+  const enotfoundBaseErr = classifyServerError(new Error('getaddrinfo ENOTFOUND base'));
+  assert.equal(enotfoundBaseErr.status, 503);
+  assert.equal(enotfoundBaseErr.code, 'DB_CONFIG_INVALID');
+
   const sanitized = sanitizeErrorForLog(
     new Error('connect fail postgresql://postgres:supersecret@db.host:5432/postgres Bearer abc.def.ghi')
   );
   assert(!sanitized.includes('supersecret'), 'Password must be redacted from logs');
   assert(sanitized.includes('[REDACTED_DATABASE_URL]'), 'DB URL must be redacted');
+
+  // 1b. Strict DATABASE_URL validation & placeholder host ("base") detection
+  const baseHost = validateDatabaseUrl('postgresql://postgres:secretpass@base:5432/postgres');
+  assert.equal(baseHost.configured, true);
+  assert.equal(baseHost.valid, false);
+  assert.equal(baseHost.hostname, 'base');
+  assert(baseHost.issues.some((i) => i.includes('placeholder host')), 'Must detect "base" as placeholder host');
+
+  const bareBase = validateDatabaseUrl('postgres://base');
+  assert.equal(bareBase.valid, false);
+  assert.equal(bareBase.hostname, 'base');
+  assert.equal(bareBase.hasUsername, false);
+  assert.equal(bareBase.hasPassword, false);
+
+  const placeholderPwd = validateDatabaseUrl(
+    'postgresql://postgres:[YOUR-PASSWORD]@aws-1-eu-west-1.pooler.supabase.com:6543/postgres?pgbouncer=true'
+  );
+  assert.equal(placeholderPwd.valid, false);
+  assert.equal(placeholderPwd.isPooler, true);
+  assert(placeholderPwd.issues.some((i) => i.includes('placeholder password')));
+
+  const keyPrefix = validateDatabaseUrl('DATABASE_URL=postgresql://u:p@db.ref.supabase.co:5432/postgres');
+  assert.equal(keyPrefix.valid, false);
+  assert(keyPrefix.issues.some((i) => i.includes('environment key prefix')));
+
+  const validPooler = validateDatabaseUrl(
+    'postgresql://postgres.projref:p%40ss%23word@aws-1-eu-west-1.pooler.supabase.com:6543/postgres?pgbouncer=true&sslmode=require'
+  );
+  assert.equal(validPooler.configured, true);
+  assert.equal(validPooler.valid, true);
+  assert.equal(validPooler.protocol, 'postgresql:');
+  assert.equal(validPooler.hostname, 'aws-1-eu-west-1.pooler.supabase.com');
+  assert.equal(validPooler.port, 6543);
+  assert.equal(validPooler.database, 'postgres');
+  assert.equal(validPooler.hasUsername, true);
+  assert.equal(validPooler.hasPassword, true);
+  assert.equal(validPooler.isPooler, true);
+  assert.equal(validPooler.sslModeParam, 'require');
+  assert(!JSON.stringify(validPooler).includes('p%40ss'), 'Diagnostics must never expose password');
+  assert(!JSON.stringify(validPooler).includes('projref'), 'Diagnostics must never expose username');
   passed++;
 
   // 2. parseApiResponse checks for HTML 500/502/504/404, empty body, valid JSON
@@ -127,13 +177,41 @@ async function main() {
   assert.equal(empty500.code, 'EMPTY_RESPONSE');
 
   const jsonErr = await parseApiResponse(
-    new Response(JSON.stringify({ ok: false, success: false, code: 'DB_UNAVAILABLE', error: 'DB down' }), {
-      status: 503,
-      headers: { 'content-type': 'application/json' },
-    })
+    new Response(
+      JSON.stringify({
+        ok: false,
+        success: false,
+        error: { code: 'DB_UNAVAILABLE', message: 'DB down', errorId: 'err-123' },
+      }),
+      {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      }
+    )
   );
   assert.equal(jsonErr.code, 'DB_UNAVAILABLE');
   assert.equal(jsonErr.error, 'DB down');
+  assert.equal(jsonErr.errorId, 'err-123');
+  assert.equal(jsonErr.errorDetail?.errorId, 'err-123');
+
+  const malformedJson = await parseApiResponse(
+    new Response('{not-valid-json', {
+      status: 502,
+      headers: { 'content-type': 'application/json' },
+    })
+  );
+  assert.equal(malformedJson.ok, false);
+  assert.equal(malformedJson.code, 'SERVICE_UNAVAILABLE');
+
+  const empty204 = await parseApiResponse(new Response(null, { status: 204 }));
+  assert.equal(empty204.ok, true);
+  assert.equal(empty204.success, true);
+
+  const auth401 = await parseApiResponse(new Response('Unauthorized', { status: 401 }));
+  assert.equal(auth401.code, 'AUTH_REQUIRED');
+
+  const forbid403 = await parseApiResponse(new Response('Forbidden', { status: 403 }));
+  assert.equal(forbid403.code, 'FORBIDDEN');
   passed++;
 
   // 3. Vercel serverless bundle failure-mode JSON safety (if dist-server/api-app.js exists)
@@ -144,7 +222,7 @@ async function main() {
         NODE_ENV: 'production',
         APP_ENV: 'production',
         STRICT_PRODUCTION_SECRETS: 'false',
-        DATABASE_URL: 'postgresql://user:secret@127.0.0.1:1/postgres',
+        DATABASE_URL: 'postgresql://user:secret@db.unreachable.invalid:5432/postgres',
         SESSION_SECRET: 'test-session-secret-0123456789abcdef',
         BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
         ERP_DATA_DIR: path.join(tmpDir, 'vercel-db-down'),
@@ -152,11 +230,37 @@ async function main() {
       '/api/auth/organisations'
     );
     assert.equal(dbDown.status, 503, `Expected 503 JSON for unreachable DB, got ${dbDown.status}: ${dbDown.body}`);
-    const dbDownJson = JSON.parse(dbDown.body) as { ok: boolean; success: boolean; code: string; error: string };
+    const dbDownJson = JSON.parse(dbDown.body) as {
+      ok: boolean;
+      success: boolean;
+      code: string;
+      error: { code: string; message: string; errorId: string };
+    };
     assert.equal(dbDownJson.ok, false);
     assert.equal(dbDownJson.success, false);
     assert.equal(dbDownJson.code, 'DB_UNAVAILABLE');
+    assert.equal(dbDownJson.error.code, 'DB_UNAVAILABLE');
+    assert.equal(typeof dbDownJson.error.message, 'string');
+    assert.ok(dbDownJson.error.errorId);
     assert(!dbDown.body.includes('secret'), 'Must never leak DB password');
+
+    const loopbackSim = runVercelSimSubprocess(
+      {
+        VERCEL: '1',
+        NODE_ENV: 'production',
+        APP_ENV: 'production',
+        STRICT_PRODUCTION_SECRETS: 'false',
+        DATABASE_URL: 'postgresql://user:secret@127.0.0.1:1/postgres',
+        SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+        BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
+        ERP_DATA_DIR: path.join(tmpDir, 'vercel-loopback'),
+      },
+      '/api/auth/organisations'
+    );
+    assert.equal(loopbackSim.status, 503);
+    const loopbackJson = JSON.parse(loopbackSim.body) as { code: string };
+    assert.equal(loopbackJson.code, 'DB_CONFIG_INVALID');
+    assert(!loopbackSim.body.includes('secret'), 'Must never leak DB password');
     passed++;
 
     const healthCheck = runVercelSimSubprocess(
@@ -165,7 +269,7 @@ async function main() {
         NODE_ENV: 'production',
         APP_ENV: 'production',
         STRICT_PRODUCTION_SECRETS: 'false',
-        DATABASE_URL: 'postgresql://user:secret@127.0.0.1:1/postgres',
+        DATABASE_URL: 'postgresql://user:secret@db.unreachable.invalid:5432/postgres',
         SESSION_SECRET: 'test-session-secret-0123456789abcdef',
         BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
         ERP_DATA_DIR: path.join(tmpDir, 'vercel-health'),
@@ -204,6 +308,64 @@ async function main() {
     assert.equal(strictJson.success, false);
     assert.equal(strictJson.code, 'SERVER_CONFIG_ERROR');
     passed++;
+
+    const baseHostSim = runVercelSimSubprocess(
+      {
+        VERCEL: '1',
+        NODE_ENV: 'production',
+        APP_ENV: 'production',
+        STRICT_PRODUCTION_SECRETS: 'false',
+        DATABASE_URL: 'postgresql://postgres:supersecret_db_pw@base:5432/postgres',
+        SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+        BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
+        ERP_DATA_DIR: path.join(tmpDir, 'vercel-base-host'),
+      },
+      '/api/auth/organisations'
+    );
+    assert.equal(baseHostSim.status, 503, `Expected 503 DB_CONFIG_INVALID for host "base", got ${baseHostSim.status}: ${baseHostSim.body}`);
+    const baseHostJson = JSON.parse(baseHostSim.body) as {
+      ok: boolean;
+      success: boolean;
+      code: string;
+      error: { code: string; message: string; errorId: string };
+    };
+    assert.equal(baseHostJson.ok, false);
+    assert.equal(baseHostJson.success, false);
+    assert.equal(baseHostJson.code, 'DB_CONFIG_INVALID');
+    assert.equal(baseHostJson.error.code, 'DB_CONFIG_INVALID');
+    assert.ok(baseHostJson.error.errorId);
+    assert(!baseHostSim.body.includes('supersecret_db_pw'), 'Must never leak DB password');
+
+    const baseHealthSim = runVercelSimSubprocess(
+      {
+        VERCEL: '1',
+        NODE_ENV: 'production',
+        APP_ENV: 'production',
+        STRICT_PRODUCTION_SECRETS: 'false',
+        DATABASE_URL: 'postgresql://postgres:supersecret_db_pw@base:5432/postgres',
+        SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+        BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
+        ERP_DATA_DIR: path.join(tmpDir, 'vercel-base-health'),
+      },
+      '/api/health?checkDb=1'
+    );
+    assert.equal(baseHealthSim.status, 200);
+    assert(!baseHealthSim.body.includes('supersecret_db_pw'), 'Health must never leak DB password');
+    const baseHealthJson = JSON.parse(baseHealthSim.body) as {
+      ok: boolean;
+      success: boolean;
+      postgres: string;
+      persistenceMode: string;
+      databaseConfig: { configured: boolean; valid: boolean; hostname: string | null; issues: string[] };
+    };
+    assert.equal(baseHealthJson.ok, true);
+    assert.equal(baseHealthJson.postgres, 'CONNECTION_ERROR');
+    assert.equal(baseHealthJson.persistenceMode, 'POSTGRES_CONFIG_INVALID');
+    assert.equal(baseHealthJson.databaseConfig.configured, true);
+    assert.equal(baseHealthJson.databaseConfig.valid, false);
+    assert.equal(baseHealthJson.databaseConfig.hostname, 'base');
+    assert(baseHealthJson.databaseConfig.issues.length > 0);
+    passed++;
   }
 
   // 4. Full local Express end-to-end tests in isolated ERP_DATA_DIR
@@ -240,29 +402,55 @@ async function main() {
     const badJsonText = await badJsonRes.text();
     assert(!badJsonText.includes('<!DOCTYPE'), 'Malformed JSON must not return HTML');
     assert(!badJsonText.includes('node_modules'), 'Malformed JSON must not expose stack traces');
-    const badJson = JSON.parse(badJsonText) as { ok: boolean; success: boolean; code: string };
+    const badJson = JSON.parse(badJsonText) as {
+      ok: boolean;
+      success: boolean;
+      code: string;
+      error: { code: string; message: string; errorId: string };
+    };
     assert.equal(badJson.ok, false);
     assert.equal(badJson.success, false);
     assert.equal(badJson.code, 'INVALID_JSON');
+    assert.equal(badJson.error.code, 'INVALID_JSON');
+    assert.ok(badJson.error.errorId);
     passed++;
 
     // 4b. Unknown API endpoint returns 404 JSON (NO Vite HTML)
     const notFoundRes = await fetch(`${baseUrl}/api/nonexistent-check`);
     assert.equal(notFoundRes.status, 404);
     assert((notFoundRes.headers.get('content-type') || '').includes('application/json'));
-    const notFoundJson = (await notFoundRes.json()) as { ok: boolean; success: boolean; code: string };
+    const notFoundJson = (await notFoundRes.json()) as {
+      ok: boolean;
+      success: boolean;
+      code: string;
+      error: { code: string; message: string; errorId: string };
+    };
     assert.equal(notFoundJson.ok, false);
     assert.equal(notFoundJson.success, false);
     assert.equal(notFoundJson.code, 'NOT_FOUND');
+    assert.equal(notFoundJson.error.code, 'NOT_FOUND');
+    assert.ok(notFoundJson.error.errorId);
     passed++;
 
     // 4c. Health endpoint standardized JSON
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
-    const healthJson = (await healthRes.json()) as { ok: boolean; success: boolean; persistenceMode: string };
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      success: boolean;
+      data: unknown;
+      message: string;
+      persistenceMode: string;
+      databaseConfig?: { configured: boolean; valid: boolean; hostname: string | null };
+    };
     assert.equal(healthJson.ok, true);
     assert.equal(healthJson.success, true);
+    assert.ok('data' in healthJson);
+    assert.equal(typeof healthJson.message, 'string');
     assert.equal(healthJson.persistenceMode, 'LOCAL_DEV_STORE');
+    assert.ok(healthJson.databaseConfig, 'Health response must include safe databaseConfig diagnostics');
+    assert.equal(healthJson.databaseConfig?.configured, false);
+    assert.equal(healthJson.databaseConfig?.valid, false);
     passed++;
 
     // 4d. Bootstrap root + login + org register + org retrieve + direct create user + user retrieve + AI + logout + fresh login

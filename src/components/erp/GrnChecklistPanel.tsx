@@ -24,6 +24,7 @@ import {
 } from '../../config/enterprisePlatform.config';
 import { evaluateSequentialGrnStages } from '../../config/esign.config';
 import { ESignApprovalModal } from './ESignApprovalModal';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 const CATEGORIES: Array<{ value: GrnChecklistRecord['materialCategory']; label: string }> = [
   { value: 'RM', label: 'Raw Material (RM)' },
@@ -137,9 +138,10 @@ export const GrnChecklistPanel: React.FC<GrnChecklistPanelProps> = ({ onProceedT
     setError('');
     try {
       const res = await fetch(`/api/erp/grn-checklists?orgId=${encodeURIComponent(activeOrgId)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ checklists?: GrnChecklistRecord[] }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Failed to load GRN checklists.');
       } else {
@@ -180,7 +182,12 @@ export const GrnChecklistPanel: React.FC<GrnChecklistPanelProps> = ({ onProceedT
     try {
       const res = await fetch('/api/erp/grn-checklists', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           orgId: activeOrgId,
           materialCategory: category,
@@ -192,7 +199,7 @@ export const GrnChecklistPanel: React.FC<GrnChecklistPanelProps> = ({ onProceedT
           items,
         }),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ checklist?: GrnChecklistRecord }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Failed to save GRN checklist.');
         return;

@@ -17,6 +17,7 @@ import type {
   ScadaReadingEntry,
   ScadaZoneConfig,
 } from '../../config/enterprisePlatform.config';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 const PROTOCOLS: ScadaProtocol[] = ['MODBUS_TCP', 'MODBUS_RTU', 'OPC_UA', 'MQTT', 'HTTP_GATEWAY'];
 
@@ -66,9 +67,10 @@ export const ScadaMonitoringView: React.FC = () => {
     setError('');
     try {
       const res = await fetch(`/api/erp/scada/zones?orgId=${encodeURIComponent(activeOrgId)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ zones?: ScadaZoneConfig[]; readings?: ScadaReadingEntry[] }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Unable to load SCADA zones.');
       } else {
@@ -101,10 +103,15 @@ export const ScadaMonitoringView: React.FC = () => {
     try {
       const res = await fetch('/api/erp/scada/zones', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({ ...zoneDraft, orgId: activeOrgId }),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ zone?: ScadaZoneConfig }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Failed to save SCADA zone.');
         return;
@@ -123,10 +130,15 @@ export const ScadaMonitoringView: React.FC = () => {
     try {
       const res = await fetch(`/api/erp/scada/zones/${encodeURIComponent(id)}/test`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({ orgId: activeOrgId }),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ status?: string; message?: string }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Gateway test failed.');
       } else {
@@ -146,7 +158,12 @@ export const ScadaMonitoringView: React.FC = () => {
     try {
       const res = await fetch(`/api/erp/scada/zones/${encodeURIComponent(activeZone.id)}/ingest`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           orgId: activeOrgId,
           temperatureC: Number(manualReading.temperatureC),
@@ -154,7 +171,7 @@ export const ScadaMonitoringView: React.FC = () => {
           source: manualReading.source,
         }),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ reading?: ScadaReadingEntry }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Reading rejected.');
         return;

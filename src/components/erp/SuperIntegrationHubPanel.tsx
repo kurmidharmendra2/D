@@ -18,6 +18,7 @@ import {
   type IntegrationServiceConfig,
   type IntegrationStatus,
 } from '../../config/enterprisePlatform.config';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 interface MergedIntegrationRow {
   catalog: IntegrationCatalogEntry;
@@ -72,9 +73,10 @@ export const SuperIntegrationHubPanel: React.FC = () => {
     setError('');
     try {
       const res = await fetch('/api/admin/integrations/registry', {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ services?: MergedIntegrationRow[]; logs?: IntegrationAuditLog[] }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Unable to load Integration Management Hub.');
       } else {
@@ -129,7 +131,12 @@ export const SuperIntegrationHubPanel: React.FC = () => {
     try {
       const res = await fetch(`/api/admin/integrations/${encodeURIComponent(editing.catalog.id)}/config`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           enabled: draft.enabled,
           endpointUrl: draft.endpointUrl,
@@ -140,7 +147,7 @@ export const SuperIntegrationHubPanel: React.FC = () => {
           ...(draft.secretInput.trim() ? { secretValue: draft.secretInput.trim() } : {}),
         }),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ config?: IntegrationServiceConfig }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Failed to save integration configuration.');
         return;
@@ -162,10 +169,15 @@ export const SuperIntegrationHubPanel: React.FC = () => {
     try {
       const res = await fetch('/api/admin/integrations/custom', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify(customForm),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ integration?: { name?: string } }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Failed to register integration.');
         return;
@@ -186,9 +198,10 @@ export const SuperIntegrationHubPanel: React.FC = () => {
     try {
       const res = await fetch(`/api/admin/integrations/${encodeURIComponent(serviceId)}/test`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest', Authorization: `Bearer ${authToken}` },
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ status?: string; message?: string }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Connectivity probe failed.');
       } else {

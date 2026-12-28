@@ -2808,10 +2808,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!authToken) return;
     try {
       const res = await fetch(`/api/erp/sop/template/${encodeURIComponent(kind)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (!res.ok) {
-        const j = await res.json().catch(() => ({ error: 'Template download failed.' }));
+        const j = await parseApiResponse(res);
         throw new Error(j.error || 'Template download failed.');
       }
       const blob = await res.blob();
@@ -2926,10 +2927,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!authToken) return;
     try {
       const res = await fetch(`/api/erp/documents/${encodeURIComponent(docId)}/download`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (!res.ok) {
-        const j = await res.json().catch(() => ({ error: 'Download failed.' }));
+        const j = await parseApiResponse(res);
         throw new Error(j.error || 'Download failed.');
       }
       const blob = await res.blob();
@@ -3439,13 +3441,20 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!authToken) return { ok: false, error: 'Authentication required.' };
           try {
             const resp = await fetch(`/api/erp/documents/${encodeURIComponent(docId)}/reader-content`, {
+              credentials: 'include',
               headers: { Authorization: `Bearer ${authToken}` },
             });
-            const json = await resp.json();
+            const json = await parseApiResponse<{
+              kind?: 'PDF' | 'DOCX_TEXT' | 'TEXT' | 'UNSUPPORTED';
+              fileName?: string;
+              mimeType?: string;
+              version?: string;
+              pages?: string[];
+            }>(resp);
             if (!resp.ok || !json.ok) {
               return { ok: false, error: json.error || 'Could not load controlled document.' };
             }
-            return json;
+            return { ...json, ok: true };
           } catch (err) {
             return { ok: false, error: err instanceof Error ? err.message : 'Network error loading document.' };
           }

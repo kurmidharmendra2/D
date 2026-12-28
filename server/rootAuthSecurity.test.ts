@@ -40,6 +40,7 @@ import {
   saveErpStore,
   signSessionToken,
 } from './erpStore.ts';
+import { installJsonResponseNormalizer } from './apiResponse.ts';
 import { executeServerErpMutation } from './erpMutations.ts';
 import { createErpRouter } from './erpRoutes.ts';
 
@@ -53,6 +54,7 @@ async function test(name: string, fn: () => void | Promise<void>) {
 async function startTempServer() {
   const app = express();
   app.use(express.json());
+  installJsonResponseNormalizer(app);
   app.use('/api', createErpRouter());
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -235,7 +237,10 @@ async function main() {
         code: codeNow,
       });
       assert.equal(replay.status, 401);
-      assert.match(String(replay.data.error), /already used/i);
+      const replayErr = replay.data.error as { code?: string; message?: string; errorId?: string };
+      assert.equal(typeof replayErr, 'object');
+      assert.ok(replayErr.errorId);
+      assert.match(String(replayErr.message ?? ''), /already used/i);
     });
 
     // 6. Backup recovery code works once and cannot be reused
@@ -360,7 +365,10 @@ async function main() {
         rootToken
       );
       assert.equal(reuseOld.status, 400);
-      assert.match(String(reuseOld.data.error), /last 5/i);
+      const reuseErr = reuseOld.data.error as { code?: string; message?: string; errorId?: string };
+      assert.equal(typeof reuseErr, 'object');
+      assert.ok(reuseErr.errorId);
+      assert.match(String(reuseErr.message ?? ''), /last 5/i);
 
       // Rotating to a fresh strong password works
       const change2 = await postJson(
@@ -535,8 +543,11 @@ async function main() {
         code: backupCodes[3],
       });
       assert.equal(badKeyVerify.status, 409);
+      const badKeyErr = badKeyVerify.data.error as { code?: string; message?: string; errorId?: string };
       assert.equal(badKeyVerify.data.code, 'MFA_KEY_MISMATCH');
-      assert.doesNotMatch(String(badKeyVerify.data.error), /Unsupported state/i);
+      assert.equal(badKeyErr.code, 'MFA_KEY_MISMATCH');
+      assert.ok(badKeyErr.errorId);
+      assert.doesNotMatch(String(badKeyErr.message ?? ''), /Unsupported state/i);
     });
 
     // 20. Unauthorized recovery attempt & unconfirmed MFA reset blocked; confirmed OTP reset clears only MFA

@@ -16,6 +16,7 @@ import {
   type BulkMasterDefinition,
   type BulkMasterImportLog,
 } from '../../config/enterprisePlatform.config';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 export const BulkMasterHubView: React.FC = () => {
   const { authToken, activeOrgId, can } = useErp();
@@ -50,9 +51,10 @@ export const BulkMasterHubView: React.FC = () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/erp/bulk-masters/history?orgId=${encodeURIComponent(activeOrgId)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ history?: BulkMasterImportLog[] }>(res);
       if (res.ok && json.ok) {
         setHistory(Array.isArray(json.history) ? json.history : []);
       }
@@ -80,9 +82,10 @@ export const BulkMasterHubView: React.FC = () => {
     setNotice('');
     try {
       const res = await fetch(`/api/erp/bulk-masters/${encodeURIComponent(master.key)}/export?orgId=${encodeURIComponent(activeOrgId)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ rows?: Array<Record<string, unknown>> }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Export failed.');
         return;
@@ -142,7 +145,12 @@ export const BulkMasterHubView: React.FC = () => {
     try {
       const res = await fetch(`/api/erp/bulk-masters/${encodeURIComponent(master.key)}/import`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           orgId: activeOrgId,
           fileName: fileName || `${master.key}.xlsx`,
@@ -150,7 +158,13 @@ export const BulkMasterHubView: React.FC = () => {
           rows: previewRows,
         }),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{
+        importedCount?: number;
+        updatedCount?: number;
+        skippedCount?: number;
+        failedCount?: number;
+        errors?: Array<{ row: number; message: string }>;
+      }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'Import failed.');
         return;

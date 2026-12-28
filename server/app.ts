@@ -126,6 +126,8 @@ export function createExpressApp(): express.Express {
       postgres: pgStatus.driverStatus,
       ...(pgStatus.lastError ? { postgresHint: pgStatus.lastError } : {}),
       ...(schemaCheck ? { schema: schemaCheck } : {}),
+      databaseConfig: pgStatus.databaseConfig,
+      ...(pgStatus.directDatabaseConfig ? { directDatabaseConfig: pgStatus.directDatabaseConfig } : {}),
       persistenceMode: persistence.mode,
       pgVersion: persistence.pgVersion,
       rateLimiter: getRateLimiterStatus().mode,

@@ -13,6 +13,7 @@ import {
   type ESignDecision,
   type ESignRecord,
 } from '../../config/esign.config';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 export interface ESignApprovalModalProps {
   open: boolean;
@@ -100,13 +101,15 @@ export const ESignApprovalModal: React.FC<ESignApprovalModalProps> = ({
       };
       const res = await fetch(endpoint, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify(bodyPayload),
       });
-      const json = await res.json();
+      const json = await parseApiResponse<{ esign?: ESignRecord }>(res);
       if (!res.ok || !json.ok) {
         setError(json.error || 'E-Sign password verification failed.');
         setPassword('');

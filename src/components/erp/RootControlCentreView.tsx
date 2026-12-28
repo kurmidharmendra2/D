@@ -43,6 +43,7 @@ import {
 } from './RootBuildersPanel';
 import { SuperIntegrationHubPanel } from './SuperIntegrationHubPanel';
 import { SystemDiagnosticsPanel } from './SystemDiagnosticsPanel';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 interface TableStat {
   table: string;
@@ -120,18 +121,20 @@ export const RootControlCentreView: React.FC = () => {
   const apiCall = useCallback(
     async <T,>(url: string, init?: RequestInit): Promise<T> => {
       const resp = await fetch(url, {
+        credentials: 'include',
         ...init,
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
           ...(init?.headers ?? {}),
         },
       });
-      const json = (await resp.json()) as T & { ok?: boolean; error?: string };
+      const json = await parseApiResponse<T>(resp);
       if (!resp.ok || json.ok === false) {
         throw new Error(json.error || `Request failed (${resp.status})`);
       }
-      return json;
+      return json as T;
     },
     [authToken]
   );

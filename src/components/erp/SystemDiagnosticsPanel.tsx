@@ -12,6 +12,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 interface DiagnosticsPayload {
   dbStatus: {
@@ -100,13 +101,14 @@ export const SystemDiagnosticsPanel: React.FC = () => {
     setError('');
     try {
       const resp = await fetch(`/api/admin/diagnostics?orgId=${encodeURIComponent(selectedOrg)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const json = (await resp.json()) as DiagnosticsPayload & { ok?: boolean; error?: string };
+      const json = await parseApiResponse<DiagnosticsPayload>(resp);
       if (!resp.ok || !json.ok) {
         throw new Error(json.error || 'Could not fetch diagnostics.');
       }
-      setData(json);
+      setData(json as DiagnosticsPayload);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Diagnostics unavailable.');
     } finally {
@@ -126,13 +128,15 @@ export const SystemDiagnosticsPanel: React.FC = () => {
     try {
       const resp = await fetch('/api/admin/diagnostics/rectify', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify(payload),
       });
-      const json = (await resp.json()) as { ok?: boolean; message?: string; error?: string };
+      const json = await parseApiResponse(resp);
       if (!resp.ok || !json.ok) {
         throw new Error(json.error || 'Rectification failed.');
       }

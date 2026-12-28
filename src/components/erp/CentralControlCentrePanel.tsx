@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ALL_MODULES } from '../../data/erpDemoSeed';
 import { useErp } from '../../context/ErpContext';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 interface IntegrationRow {
   id: string;
@@ -94,26 +95,29 @@ export const CentralControlCentrePanel: React.FC<CentralControlCentrePanelProps>
     try {
       const headers = { Authorization: `Bearer ${authToken}` };
       const [intRes, audRes, bkpRes, fndRes] = await Promise.all([
-        fetch('/api/admin/integration-status', { headers }),
-        fetch(`/api/admin/audit-integrity?orgId=${encodeURIComponent(activeOrgId)}`, { headers }),
-        fetch('/api/admin/backup-status', { headers }),
-        fetch(`/api/foundations/status?orgId=${encodeURIComponent(activeOrgId)}`, { headers }),
+        fetch('/api/admin/integration-status', { credentials: 'include', headers }),
+        fetch(`/api/admin/audit-integrity?orgId=${encodeURIComponent(activeOrgId)}`, { credentials: 'include', headers }),
+        fetch('/api/admin/backup-status', { credentials: 'include', headers }),
+        fetch(`/api/foundations/status?orgId=${encodeURIComponent(activeOrgId)}`, { credentials: 'include', headers }),
       ]);
-      if (intRes.ok) {
-        const data = (await intRes.json()) as { ok: boolean; integrations?: IntegrationRow[]; checkedAt?: string };
-        setIntegrations(data.integrations ?? []);
-        setCheckedAt(data.checkedAt ?? '');
+      const intData = await parseApiResponse<{ integrations?: IntegrationRow[]; checkedAt?: string }>(intRes);
+      if (intRes.ok && intData.ok) {
+        setIntegrations(Array.isArray(intData.integrations) ? intData.integrations : []);
+        setCheckedAt(intData.checkedAt ?? '');
       } else {
-        setError('Unable to load integration status from server.');
+        setError(intData.error || 'Unable to load integration status from server.');
       }
       if (audRes.ok) {
-        setAuditIntegrity((await audRes.json()) as AuditIntegrityResp);
+        const audData = await parseApiResponse<AuditIntegrityResp>(audRes);
+        if (audData.ok) setAuditIntegrity(audData as AuditIntegrityResp);
       }
       if (bkpRes.ok) {
-        setBackupMeta((await bkpRes.json()) as BackupStatusResp);
+        const bkpData = await parseApiResponse<BackupStatusResp>(bkpRes);
+        if (bkpData.ok) setBackupMeta(bkpData as BackupStatusResp);
       }
       if (fndRes.ok) {
-        setFoundations((await fndRes.json()) as FoundationsStatusResp);
+        const fndData = await parseApiResponse<FoundationsStatusResp>(fndRes);
+        if (fndData.ok) setFoundations(fndData as FoundationsStatusResp);
       }
     } catch {
       setError('Network error while checking live Control Centre status.');

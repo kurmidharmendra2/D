@@ -38,6 +38,7 @@ import { isSuiteModuleKey } from '../../config/enterpriseSuite.config';
 import type { ErpDatabaseState, ModuleKey } from '../../types/erp';
 import { UniversalScannerModal } from './UniversalScannerModal';
 import { ESignApprovalModal } from './ESignApprovalModal';
+import { parseApiResponse } from '../../utils/safeFetchJson';
 
 export type CockpitCapabilityTab = 'command11' | 'barcode' | 'ai_intel' | 'workflow' | 'security';
 
@@ -135,13 +136,12 @@ export const EnterpriseCapabilitiesPanel: React.FC<EnterpriseCapabilitiesPanelPr
     setPoliciesLoading(true);
     try {
       const res = await fetch(`/api/erp/workflow-policies?orgId=${encodeURIComponent(activeOrgId)}`, {
+        credentials: 'include',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      if (res.ok) {
-        const json = (await res.json()) as { ok: boolean; policies?: WorkflowPolicyRule[] };
-        if (Array.isArray(json.policies) && json.policies.length > 0) {
-          setPolicies(json.policies);
-        }
+      const json = await parseApiResponse<{ policies?: WorkflowPolicyRule[] }>(res);
+      if (res.ok && json.ok && Array.isArray(json.policies) && json.policies.length > 0) {
+        setPolicies(json.policies);
       }
     } catch {
       // Keep default policies if offline
@@ -162,13 +162,15 @@ export const EnterpriseCapabilitiesPanel: React.FC<EnterpriseCapabilitiesPanelPr
     try {
       const res = await fetch('/api/erp/workflow-policies', {
         method: 'PUT',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({ orgId: activeOrgId, policies }),
       });
-      const json = (await res.json()) as { ok: boolean; policies?: WorkflowPolicyRule[]; error?: string; message?: string };
+      const json = await parseApiResponse<{ policies?: WorkflowPolicyRule[] }>(res);
       if (!res.ok || !json.ok) {
         notify(json.error || 'Failed to save workflow policies.', 'error');
         return;
@@ -198,13 +200,13 @@ export const EnterpriseCapabilitiesPanel: React.FC<EnterpriseCapabilitiesPanelPr
     try {
       const headers = { Authorization: `Bearer ${authToken}` };
       const reqs: Array<Promise<Response>> = [
-        fetch(`/api/erp/esign/records?orgId=${encodeURIComponent(activeOrgId)}`, { headers }),
+        fetch(`/api/erp/esign/records?orgId=${encodeURIComponent(activeOrgId)}`, { credentials: 'include', headers }),
       ];
       if (isAdmin) {
         reqs.push(
-          fetch(`/api/admin/audit-integrity?orgId=${encodeURIComponent(activeOrgId)}`, { headers }),
-          fetch('/api/admin/backup-status', { headers }),
-          fetch('/api/admin/integration-status', { headers })
+          fetch(`/api/admin/audit-integrity?orgId=${encodeURIComponent(activeOrgId)}`, { credentials: 'include', headers }),
+          fetch('/api/admin/backup-status', { credentials: 'include', headers }),
+          fetch('/api/admin/integration-status', { credentials: 'include', headers })
         );
       }
       const resps = await Promise.all(reqs);
@@ -216,15 +218,21 @@ export const EnterpriseCapabilitiesPanel: React.FC<EnterpriseCapabilitiesPanelPr
         checkedAt: new Date().toISOString(),
       };
       if (resps[0]?.ok) {
-        const es = (await resps[0].json()) as { ok: boolean; records?: ESignRecord[] };
-        next.esignRecords = Array.isArray(es.records) ? es.records : [];
+        const es = await parseApiResponse<{ records?: ESignRecord[] }>(resps[0]);
+        next.esignRecords = es.ok && Array.isArray(es.records) ? es.records : [];
       }
       if (isAdmin) {
-        if (resps[1]?.ok) next.auditIntegrity = await resps[1].json();
-        if (resps[2]?.ok) next.backup = await resps[2].json();
+        if (resps[1]?.ok) {
+          const ai = await parseApiResponse<NonNullable<SecurityHealthResp['auditIntegrity']>>(resps[1]);
+          if (ai.ok) next.auditIntegrity = ai;
+        }
+        if (resps[2]?.ok) {
+          const bk = await parseApiResponse<NonNullable<SecurityHealthResp['backup']>>(resps[2]);
+          if (bk.ok) next.backup = bk;
+        }
         if (resps[3]?.ok) {
-          const ir = (await resps[3].json()) as { integrations?: SecurityHealthResp['integrations'] };
-          next.integrations = ir.integrations ?? [];
+          const ir = await parseApiResponse<{ integrations?: SecurityHealthResp['integrations'] }>(resps[3]);
+          next.integrations = ir.ok && Array.isArray(ir.integrations) ? ir.integrations : [];
         }
       }
       setSecHealth(next);
