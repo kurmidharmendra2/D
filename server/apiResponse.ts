@@ -149,6 +149,15 @@ export function classifyServerError(err: unknown): ClassifiedApiError {
         'PostgreSQL hostname "base" is invalid and cannot be resolved. Replace DATABASE_URL in Vercel Environment Variables with your real Supabase PostgreSQL pooler URI and redeploy.',
     };
   }
+  // Missing DATABASE_URL in production / Vercel runtime
+  if (/DATABASE_URL is required in production|DATABASE_URL is missing on Vercel/i.test(msg)) {
+    return {
+      status: 503,
+      code: 'DATABASE_NOT_CONFIGURED',
+      message:
+        'DATABASE_URL is required in production and Vercel environments. LOCAL_DEV_STORE is disabled.',
+    };
+  }
   // PostgreSQL connectivity / timeout / pooler exhaustion
   if (
     /FATAL DB LOAD ERROR|FATAL PRODUCTION DB ERROR|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|ECONNRESET|Connection terminated|57P01|08006|08001|53300/i.test(

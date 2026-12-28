@@ -21,6 +21,9 @@ export interface DatabaseUrlDiagnostics {
 export interface ValidatedEnvConfig {
   appEnv: AppEnvironment;
   isProduction: boolean;
+  isVercelRuntime: boolean;
+  isVercelProduction: boolean;
+  localDevStoreAllowed: boolean;
   strictProductionSecrets: boolean;
   port: number;
   frontendUrl: string;
@@ -377,7 +380,12 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
   if (cachedConfig) return cachedConfig;
 
   const appEnv = resolveAppEnv();
-  const isProduction = appEnv === 'production';
+  const vercelEnv = cleanEnvValue(process.env.VERCEL_ENV).toLowerCase();
+  const isVercelRuntime = process.env.VERCEL === '1' || Boolean(vercelEnv);
+  const isVercelProduction = vercelEnv === 'production' || (process.env.VERCEL === '1' && appEnv === 'production');
+  const isProduction = appEnv === 'production' || vercelEnv === 'production';
+  // LOCAL_DEV_STORE is strictly restricted to explicit local development/test outside Vercel & production.
+  const localDevStoreAllowed = !isProduction && !isVercelRuntime;
 
   const rawSessionSecret = cleanEnvValue(process.env.SESSION_SECRET);
   const rawSuperDevEmail = cleanEnvValue(process.env.SUPER_DEV_EMAIL).toLowerCase();
@@ -484,6 +492,9 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
   cachedConfig = {
     appEnv,
     isProduction,
+    isVercelRuntime,
+    isVercelProduction,
+    localDevStoreAllowed,
     strictProductionSecrets: enforceStrictSecrets,
     port,
     frontendUrl: cleanEnvValue(process.env.FRONTEND_URL) || cleanEnvValue(process.env.APP_URL),
@@ -512,12 +523,14 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
   if (!startupLogged) {
     startupLogged = true;
     const dbLog = databaseUrlDiagnostics.valid
-      ? `POSTGRES_VALID(host=${databaseUrlDiagnostics.hostname},port=${databaseUrlDiagnostics.port},pooler=${databaseUrlDiagnostics.isPooler})`
+      ? `POSTGRES_CONFIGURED(host=${databaseUrlDiagnostics.hostname},port=${databaseUrlDiagnostics.port},pooler=${databaseUrlDiagnostics.isPooler})`
       : databaseUrlInvalid
         ? `POSTGRES_INVALID(host=${databaseUrlDiagnostics.hostname || 'unparsed'})`
-        : 'LOCAL_DEV_STORE';
+        : localDevStoreAllowed
+          ? 'LOCAL_DEV_STORE'
+          : 'DATABASE_NOT_CONFIGURED';
     console.info(
-      `[Dharmendra ERP Startup] Env=${appEnv} | Strict=${enforceStrictSecrets} | Secrets=${secretsMode} | SessionKey=${sessionKeyVersion} | Db=${dbLog} | RateLimit=${cachedConfig.redisUrl ? 'REDIS_CONFIGURED' : 'MEMORY_DEV_FALLBACK'} | DailyRootPwd=REMOVED`
+      `[Dharmendra ERP Startup] Env=${appEnv} | Vercel=${isVercelRuntime}(${vercelEnv || 'none'}) | Strict=${enforceStrictSecrets} | Secrets=${secretsMode} | SessionKey=${sessionKeyVersion} | Db=${dbLog} | RateLimit=${cachedConfig.redisUrl ? 'REDIS_CONFIGURED' : 'MEMORY_DEV_FALLBACK'} | DailyRootPwd=REMOVED`
     );
     if (process.env.VERCEL === '1' && !hasValidSessionSecret) {
       console.error(

@@ -45,7 +45,10 @@ import {
   verifyTenantBackup,
 } from './backupService.ts';
 import {
+  checkPostgresHealth,
   getPostgresReadinessStatus,
+  isPostgresQueryVerified,
+  listOrganisationsFromPostgres,
   upsertOrganisationToPostgres,
   upsertUserToPostgres,
   verifyOrganisationInPostgres,
@@ -522,9 +525,50 @@ function buildPrivilegeMatrixFromRequestedModules(modules?: ModuleKey[]): UserPr
 export function createErpRouter(): express.Router {
   const router = express.Router();
 
-  // Public organisation directory metadata (always refreshes from PostgreSQL when configured; zero secrets)
-  router.get('/auth/organisations', asyncHandler(async (_req, res) => {
-    await refreshStoreFromPostgresIfStale(0, true);
+  async function loadPublicOrganisationsResponse(res: express.Response): Promise<void> {
+    const envCfg = loadAndValidateEnv();
+    // Production / Vercel: NEVER fall back to LOCAL_DEV_STORE or ORG-DEMO demo seed data.
+    if (!envCfg.localDevStoreAllowed && !envCfg.databaseUrl) {
+      res.status(503).json({
+        ok: false,
+        code: envCfg.databaseUrlInvalid ? 'DB_CONFIG_INVALID' : 'DATABASE_NOT_CONFIGURED',
+        error: envCfg.databaseUrlInvalid
+          ? 'DATABASE_URL configuration is invalid or uses a placeholder hostname. Update DATABASE_URL and redeploy.'
+          : 'DATABASE_URL is required in production. LOCAL_DEV_STORE is disabled.',
+      });
+      return;
+    }
+
+    if (envCfg.databaseUrl) {
+      if (!isPostgresQueryVerified()) {
+        const health = await checkPostgresHealth();
+        if (!health.ok) {
+          res.status(503).json({
+            ok: false,
+            code: 'DB_UNAVAILABLE',
+            error: 'Unable to verify Supabase PostgreSQL connection via SELECT 1.',
+          });
+          return;
+        }
+      }
+      const listed = await listOrganisationsFromPostgres();
+      if (!listed.ok) {
+        res.status(503).json({
+          ok: false,
+          code: 'DB_UNAVAILABLE',
+          error: 'Unable to load organisations from Supabase PostgreSQL.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        storageMode: 'SUPABASE_POSTGRESQL',
+        sourceTable: listed.sourceTable,
+        knownOrganisations: listed.organisations,
+      });
+      return;
+    }
+
     const db = getErpStoreSync();
     res.json({
       ok: true,
@@ -537,23 +581,16 @@ export function createErpRouter(): express.Router {
         enabledModules: o.enabledModules,
       })),
     });
+  }
+
+  // Public organisation directory metadata (queries PostgreSQL tables directly when configured; zero secrets)
+  router.get('/auth/organisations', asyncHandler(async (_req, res) => {
+    await loadPublicOrganisationsResponse(res);
   }));
 
   // Alias kept for older client startup calls (returns org list only, no gateway/OTP secrets)
   router.get('/auth/gateway-status', asyncHandler(async (_req, res) => {
-    await refreshStoreFromPostgresIfStale(0, true);
-    const db = getErpStoreSync();
-    res.json({
-      ok: true,
-      storageMode: getPersistenceStatus().mode,
-      knownOrganisations: db.organisations.map((o) => ({
-        organisation_id: o.organisation_id,
-        name: o.name,
-        industry: o.industry,
-        city: o.city,
-        enabledModules: o.enabledModules,
-      })),
-    });
+    await loadPublicOrganisationsResponse(res);
   }));
 
   // Strict Password-Only Login with Organisation ID, Approval Gate, Atomic Lockout Mutex & 3-Attempt / 3-Hour Lockout
@@ -1054,6 +1091,14 @@ export function createErpRouter(): express.Router {
   const VALID_DEMO_INDUSTRIES = new Set<string>(DEMO_INDUSTRY_CATALOG.map((p) => p.key));
 
   router.post('/auth/guest', (req, res) => {
+    if (!loadAndValidateEnv().localDevStoreAllowed) {
+      res.status(403).json({
+        ok: false,
+        code: 'DEMO_DISABLED_IN_PRODUCTION',
+        error: 'Guest demo sandbox (ORG-DEMO) is disabled in production environments.',
+      });
+      return;
+    }
     const requested = String(req.body?.role || 'OFFICER').toUpperCase() as GuestSandboxRole;
     const guestRole: GuestSandboxRole = VALID_GUEST_ROLES.has(requested) ? requested : 'OFFICER';
     const rawInd = String(req.body?.industryKey || 'PHARMA').toUpperCase();
@@ -1549,16 +1594,28 @@ export function createErpRouter(): express.Router {
 
     let persistenceVerified = Boolean(persistResult.skipped);
     if (envCfg.databaseUrl) {
-      const regRes = await upsertOrganisationToPostgres({
-        organisation_id: newOrg.organisation_id,
-        name: newOrg.name,
-        industry: newOrg.industry,
-        gstin: newOrg.gstin,
-        city: newOrg.city,
-        enabledModules: newOrg.enabledModules,
-        createdByUserId: newOrg.createdByUserId,
-        createdAt: newOrg.createdAt,
-      });
+      const regRes = await upsertOrganisationToPostgres(
+        {
+          organisation_id: newOrg.organisation_id,
+          name: newOrg.name,
+          industry: newOrg.industry,
+          gstin: newOrg.gstin,
+          city: newOrg.city,
+          enabledModules: newOrg.enabledModules,
+          createdByUserId: newOrg.createdByUserId,
+          createdAt: newOrg.createdAt,
+        },
+        { failIfExists: true }
+      );
+      if (!regRes.ok && 'duplicate' in regRes && regRes.duplicate) {
+        restoreCachedErpStore(prevDb);
+        res.status(409).json({
+          ok: false,
+          code: 'DUPLICATE_ORG_ID',
+          error: `Organisation ${cleanOrgId} already exists in PostgreSQL.`,
+        });
+        return;
+      }
       const adminRegRes = regRes.ok ? await upsertUserToPostgres(newAdmin) : null;
       const verifyRes = regRes.ok && adminRegRes?.ok ? await verifyOrganisationInPostgres(cleanOrgId) : null;
       if (!regRes.ok || !adminRegRes?.ok || !verifyRes?.verified) {
@@ -3859,6 +3916,14 @@ export function createErpRouter(): express.Router {
     const cleanOrg = String(targetOrgId || 'ORG-DEMO').trim().toUpperCase();
 
     if (scope === 'RESET_ORG_DEMO') {
+      if (!loadAndValidateEnv().localDevStoreAllowed) {
+        res.status(403).json({
+          ok: false,
+          code: 'DEMO_DISABLED_IN_PRODUCTION',
+          error: 'ORG-DEMO factory seed reset is disabled in production environments.',
+        });
+        return;
+      }
       // Lifetime Retention: ONLY reset ORG-DEMO; preserve ALL other registered organisations intact
       const fresh = createDemoSeedData();
       const keepOtherOrgs = <T extends { organisation_id: string }>(arr: T[] | undefined) =>

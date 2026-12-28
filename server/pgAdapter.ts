@@ -37,6 +37,19 @@ export interface PgReadinessStatus {
 let activePool: pg.Pool | null = null;
 let lastConnectionStatus: 'UNKNOWN' | 'CONNECTED' | 'ERROR' = 'UNKNOWN';
 let lastConnectionError: string | undefined;
+let lastVerifiedAtIso: string | undefined;
+
+/**
+ * Returns true ONLY after a real PostgreSQL query (such as SELECT 1 or table read/write)
+ * has succeeded on this runtime. Never true based solely on DATABASE_URL being present.
+ */
+export function isPostgresQueryVerified(): boolean {
+  return lastConnectionStatus === 'CONNECTED';
+}
+
+export function getLastPostgresVerifiedAt(): string | undefined {
+  return lastVerifiedAtIso;
+}
 
 function sanitizePgError(err: unknown): string {
   const raw =
@@ -212,6 +225,7 @@ export async function checkPostgresHealth(): Promise<{ ok: boolean; latencyMs?: 
     await pool.query('SELECT 1 AS ok');
     lastConnectionStatus = 'CONNECTED';
     lastConnectionError = undefined;
+    lastVerifiedAtIso = new Date().toISOString();
     return { ok: true, latencyMs: Date.now() - start };
   } catch (err) {
     const safeErr = enhancePgErrorHint(sanitizePgError(err));
@@ -659,8 +673,9 @@ export interface PgOrganisationRecord {
  * Runs inside a transaction with app.is_super_developer='true' for FORCE RLS compatibility.
  */
 export async function upsertOrganisationToPostgres(
-  org: PgOrganisationRecord
-): Promise<{ ok: true; syncedCoreTable: boolean } | { ok: false; error: string }> {
+  org: PgOrganisationRecord,
+  options?: { failIfExists?: boolean }
+): Promise<{ ok: true; syncedCoreTable: boolean } | { ok: false; error: string; duplicate?: boolean }> {
   const pool = getPgPool();
   if (!pool) return { ok: false, error: 'DATABASE_URL is not configured.' };
   let client: pg.PoolClient | null = null;
@@ -671,31 +686,56 @@ export async function upsertOrganisationToPostgres(
     await client.query('BEGIN');
     await client.query("SELECT set_config('app.is_super_developer', 'true', true)");
 
-    await client.query(
-      `INSERT INTO public.erp_organisations_registry
-         (organisation_code, legal_name, industry, gstin, city, enabled_modules, schema_config, created_by_user_id, is_active, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, TRUE, COALESCE($9::timestamptz, NOW()), NOW())
-       ON CONFLICT (organisation_code) DO UPDATE SET
-         legal_name = EXCLUDED.legal_name,
-         industry = EXCLUDED.industry,
-         gstin = EXCLUDED.gstin,
-         city = EXCLUDED.city,
-         enabled_modules = EXCLUDED.enabled_modules,
-         schema_config = COALESCE(EXCLUDED.schema_config, public.erp_organisations_registry.schema_config),
-         is_active = TRUE,
-         updated_at = NOW()`,
-      [
-        code,
-        org.name,
-        org.industry,
-        org.gstin || null,
-        org.city || 'Enterprise HQ',
-        JSON.stringify(org.enabledModules ?? []),
-        org.schemaConfig ? JSON.stringify(org.schemaConfig) : null,
-        org.createdByUserId || null,
-        org.createdAt || null,
-      ]
-    );
+    if (options?.failIfExists) {
+      const insertRes = await client.query<{ organisation_code: string }>(
+        `INSERT INTO public.erp_organisations_registry
+           (organisation_code, legal_name, industry, gstin, city, enabled_modules, schema_config, created_by_user_id, is_active, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, TRUE, COALESCE($9::timestamptz, NOW()), NOW())
+         ON CONFLICT (organisation_code) DO NOTHING
+         RETURNING organisation_code`,
+        [
+          code,
+          org.name,
+          org.industry,
+          org.gstin || null,
+          org.city || 'Enterprise HQ',
+          JSON.stringify(org.enabledModules ?? []),
+          org.schemaConfig ? JSON.stringify(org.schemaConfig) : null,
+          org.createdByUserId || null,
+          org.createdAt || null,
+        ]
+      );
+      if (insertRes.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, error: `Organisation ${code} already exists.`, duplicate: true };
+      }
+    } else {
+      await client.query(
+        `INSERT INTO public.erp_organisations_registry
+           (organisation_code, legal_name, industry, gstin, city, enabled_modules, schema_config, created_by_user_id, is_active, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, TRUE, COALESCE($9::timestamptz, NOW()), NOW())
+         ON CONFLICT (organisation_code) DO UPDATE SET
+           legal_name = EXCLUDED.legal_name,
+           industry = EXCLUDED.industry,
+           gstin = EXCLUDED.gstin,
+           city = EXCLUDED.city,
+           enabled_modules = EXCLUDED.enabled_modules,
+           schema_config = COALESCE(EXCLUDED.schema_config, public.erp_organisations_registry.schema_config),
+           is_active = TRUE,
+           updated_at = NOW()`,
+        [
+          code,
+          org.name,
+          org.industry,
+          org.gstin || null,
+          org.city || 'Enterprise HQ',
+          JSON.stringify(org.enabledModules ?? []),
+          org.schemaConfig ? JSON.stringify(org.schemaConfig) : null,
+          org.createdByUserId || null,
+          org.createdAt || null,
+        ]
+      );
+    }
 
     let syncedCoreTable = false;
     const coreCheck = await client.query<{ exists: string | null }>(
@@ -954,4 +994,104 @@ export async function verifyUserInPostgres(
   }
 }
 
+export interface PgListedOrganisation {
+  organisation_id: string;
+  name: string;
+  industry: string;
+  city: string;
+  enabledModules: string[];
+}
 
+/**
+ * Reads active organisations directly from Supabase PostgreSQL tables
+ * (erp_organisations_registry merged with public.organisations if present).
+ * Never injects demo organisations such as ORG-DEMO unless explicitly stored in PostgreSQL.
+ */
+export async function listOrganisationsFromPostgres(): Promise<
+  | { ok: true; organisations: PgListedOrganisation[]; sourceTable: string }
+  | { ok: false; error: string }
+> {
+  const pool = getPgPool();
+  if (!pool) return { ok: false, error: 'DATABASE_URL is not configured.' };
+  let client: pg.PoolClient | null = null;
+  try {
+    await ensureOrgRegistryTable(pool);
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.is_super_developer', 'true', true)");
+
+    const byCode = new Map<string, PgListedOrganisation>();
+    let sourceTable = 'public.erp_organisations_registry';
+
+    const regRes = await client.query<{
+      organisation_code: string;
+      legal_name: string;
+      industry: string;
+      city: string | null;
+      enabled_modules: unknown;
+    }>(
+      `SELECT organisation_code, legal_name, industry, city, enabled_modules
+       FROM public.erp_organisations_registry
+       WHERE is_active = TRUE
+       ORDER BY created_at ASC, organisation_code ASC`
+    );
+    for (const row of regRes.rows) {
+      const code = String(row.organisation_code || '').trim().toUpperCase();
+      if (!code) continue;
+      byCode.set(code, {
+        organisation_id: code,
+        name: row.legal_name,
+        industry: row.industry,
+        city: row.city || 'Enterprise HQ',
+        enabledModules: Array.isArray(row.enabled_modules)
+          ? row.enabled_modules.map((m) => String(m))
+          : [],
+      });
+    }
+
+    const coreCheck = await client.query<{ exists: string | null }>(
+      "SELECT to_regclass('public.organisations')::text AS exists"
+    );
+    if (coreCheck.rows[0]?.exists) {
+      sourceTable = 'public.erp_organisations_registry+public.organisations';
+      const coreRes = await client.query<{
+        organisation_code: string;
+        legal_name: string;
+        industry: string;
+      }>(
+        `SELECT organisation_code, legal_name, industry
+         FROM public.organisations
+         WHERE is_active = TRUE
+         ORDER BY created_at ASC, organisation_code ASC`
+      );
+      for (const row of coreRes.rows) {
+        const code = String(row.organisation_code || '').trim().toUpperCase();
+        if (!code || byCode.has(code)) continue;
+        byCode.set(code, {
+          organisation_id: code,
+          name: row.legal_name,
+          industry: row.industry,
+          city: 'Enterprise HQ',
+          enabledModules: [],
+        });
+      }
+    }
+
+    await client.query('COMMIT');
+    lastConnectionStatus = 'CONNECTED';
+    lastConnectionError = undefined;
+    lastVerifiedAtIso = new Date().toISOString();
+    return { ok: true, organisations: Array.from(byCode.values()), sourceTable };
+  } catch (err) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+    orgRegistryTableReady = false;
+    const error = sanitizePgError(err);
+    lastConnectionStatus = 'ERROR';
+    lastConnectionError = error;
+    return { ok: false, error };
+  } finally {
+    client?.release();
+  }
+}

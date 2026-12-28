@@ -19,6 +19,8 @@ import type {
 } from '../src/types/erp.ts';
 import { loadAndValidateEnv, resolveWritableDataDir } from './envConfig.ts';
 import {
+  checkPostgresHealth,
+  isPostgresQueryVerified,
   loadRuntimeStateFromPostgresDetailed,
   saveRuntimeStateToPostgresChecked,
 } from './pgAdapter.ts';
@@ -85,17 +87,91 @@ function ensureStoreDir() {
 }
 
 export function isEphemeralVercelWithoutDb(): boolean {
-  return process.env.VERCEL === '1' && !loadAndValidateEnv().databaseUrl;
+  const cfg = loadAndValidateEnv();
+  return !cfg.localDevStoreAllowed && !cfg.databaseUrl;
 }
 
+/**
+ * Clean, empty ERP database state for production initialization.
+ * Contains ZERO demo tenants (no ORG-DEMO), ZERO demo users, and ZERO sample transactions.
+ */
+export function createEmptyProductionState(): ErpDatabaseState {
+  return {
+    organisations: [],
+    users: [],
+    passwordResetTickets: [],
+    activationTokens: [],
+    auditLogs: [],
+    vendors: [],
+    purchaseRequisitions: [],
+    rfqs: [],
+    purchaseOrders: [],
+    stockBatches: [],
+    grns: [],
+    dispensings: [],
+    boms: [],
+    productionOrders: [],
+    bmrs: [],
+    bprs: [],
+    campaigns: [],
+    customers: [],
+    quotations: [],
+    salesOrders: [],
+    dispatches: [],
+    glEntries: [],
+    apInvoices: [],
+    arInvoices: [],
+    costCenters: [],
+    profitCenters: [],
+    internalOrders: [],
+    fixedAssets: [],
+    taxEntries: [],
+    bankAccounts: [],
+    treasuryTransfers: [],
+    transportShipments: [],
+    stockCounts: [],
+    serviceTickets: [],
+    jobRequisitions: [],
+    lmsCourses: [],
+    qcLots: [],
+    sops: [],
+    deviations: [],
+    capas: [],
+    changeControls: [],
+    equipment: [],
+    utilityLogs: [],
+    breakdownTickets: [],
+    plmFormulas: [],
+    plmTrials: [],
+    stabilityStudies: [],
+    capexProjects: [],
+    wbsTasks: [],
+    visitorPasses: [],
+    vehicleLogs: [],
+    materialGatePasses: [],
+    employees: [],
+    attendanceLogs: [],
+    leaveRequests: [],
+    payrollRuns: [],
+    payslips: [],
+    exitClearances: [],
+    e2eTraces: [],
+  };
+}
+
+export type PersistenceMode =
+  | 'SUPABASE_POSTGRESQL'
+  | 'POSTGRES_UNVERIFIED'
+  | 'POSTGRES_LOAD_ERROR'
+  | 'POSTGRES_CONFIG_INVALID'
+  | 'VERCEL_MISSING_DATABASE_URL'
+  | 'DATABASE_NOT_CONFIGURED'
+  | 'LOCAL_DEV_STORE';
+
 export function getPersistenceStatus(): {
-  mode:
-    | 'POSTGRES_AUTHORITATIVE'
-    | 'POSTGRES_LOAD_ERROR'
-    | 'POSTGRES_CONFIG_INVALID'
-    | 'VERCEL_MISSING_DATABASE_URL'
-    | 'LOCAL_DEV_STORE';
+  mode: PersistenceMode;
   pgVersion: number;
+  pgVerified: boolean;
   lastLoadError: string | null;
   lastSaveError: string | null;
 } {
@@ -105,27 +181,49 @@ export function getPersistenceStatus(): {
     return {
       mode: 'POSTGRES_CONFIG_INVALID',
       pgVersion: 0,
+      pgVerified: false,
       lastLoadError: `DATABASE_URL is invalid (host=${diag.hostname || 'unparsed'}): ${diag.issues.join(' ')}`,
       lastSaveError: lastPgSaveError,
     };
   }
   if (cfg.databaseUrl) {
+    if (lastPgLoadError) {
+      return {
+        mode: 'POSTGRES_LOAD_ERROR',
+        pgVersion: lastPgVersion,
+        pgVerified: false,
+        lastLoadError: lastPgLoadError,
+        lastSaveError: lastPgSaveError,
+      };
+    }
+    // Only report SUPABASE_POSTGRESQL after a real database query has succeeded.
+    const verified = isPostgresQueryVerified();
     return {
-      mode: lastPgLoadError ? 'POSTGRES_LOAD_ERROR' : 'POSTGRES_AUTHORITATIVE',
+      mode: verified ? 'SUPABASE_POSTGRESQL' : 'POSTGRES_UNVERIFIED',
       pgVersion: lastPgVersion,
-      lastLoadError: lastPgLoadError,
+      pgVerified: verified,
+      lastLoadError: null,
       lastSaveError: lastPgSaveError,
     };
   }
-  if (process.env.VERCEL === '1') {
+  if (!cfg.localDevStoreAllowed) {
     return {
-      mode: 'VERCEL_MISSING_DATABASE_URL',
+      mode: cfg.isVercelRuntime ? 'VERCEL_MISSING_DATABASE_URL' : 'DATABASE_NOT_CONFIGURED',
       pgVersion: 0,
-      lastLoadError: 'DATABASE_URL is missing on Vercel serverless runtime.',
+      pgVerified: false,
+      lastLoadError: cfg.isVercelRuntime
+        ? 'DATABASE_URL is missing on Vercel serverless runtime.'
+        : 'DATABASE_URL is required in production. LOCAL_DEV_STORE is disabled.',
       lastSaveError: null,
     };
   }
-  return { mode: 'LOCAL_DEV_STORE', pgVersion: 0, lastLoadError: null, lastSaveError: null };
+  return {
+    mode: 'LOCAL_DEV_STORE',
+    pgVersion: 0,
+    pgVerified: false,
+    lastLoadError: null,
+    lastSaveError: null,
+  };
 }
 
 /**
@@ -274,7 +372,8 @@ export async function refreshStoreFromPostgresIfStale(maxAgeMs = 2000, force = f
   if (result.status === 'OK' && result.found) {
     const remote = result.payload;
     if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
-      cachedDb = { ...createDemoSeedData(), ...remote };
+      const baseState = cfg.localDevStoreAllowed ? createDemoSeedData() : createEmptyProductionState();
+      cachedDb = { ...baseState, ...remote };
       cachedDbDir = getDataDir();
       lastPgVersion = result.version;
       lastPgLoadError = null;
@@ -373,43 +472,72 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
     throw new Error(msg);
   }
 
+  // In production or Vercel, DATABASE_URL is strictly mandatory — NEVER activate LOCAL_DEV_STORE or demo seed data.
+  if (!cfg.localDevStoreAllowed && !cfg.databaseUrl) {
+    const msg =
+      '[FATAL PRODUCTION DB ERROR] DATABASE_URL is required in production and Vercel environments. LOCAL_DEV_STORE and demo seed fallback are disabled.';
+    lastPgLoadError = msg;
+    throw new Error(msg);
+  }
+
   let db: ErpDatabaseState | null = null;
   let loadedFromPostgres = false;
   let postgresTableEmpty = false;
   let postgresLoadFailed = false;
   if (cfg.databaseUrl) {
-    const pgResult = await loadRuntimeStateFromPostgresDetailed<ErpDatabaseState>('primary');
-    if (pgResult.status === 'OK' && pgResult.found) {
-      const remote = pgResult.payload;
-      if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
-        db = {
-          ...createDemoSeedData(),
-          ...remote,
-        };
-        loadedFromPostgres = true;
-        lastPgVersion = pgResult.version;
-        lastPgLoadError = null;
-        lastPgHydrateAt = Date.now();
-      }
-    } else if (pgResult.status === 'OK' && !pgResult.found) {
-      postgresTableEmpty = true;
-      lastPgLoadError = null;
-    } else if (pgResult.status === 'ERROR') {
+    // Execute a live SELECT 1 connectivity check before trusting PostgreSQL.
+    const health = await checkPostgresHealth();
+    if (!health.ok) {
       postgresLoadFailed = true;
-      lastPgLoadError = pgResult.error;
-      // CRITICAL DATA-LOSS GUARD: NEVER overwrite PostgreSQL with demo seed data after a failed read!
-      if (process.env.VERCEL === '1' || cfg.strictProductionSecrets) {
+      lastPgLoadError = health.error || 'PostgreSQL SELECT 1 health check failed.';
+      if (!cfg.localDevStoreAllowed || cfg.strictProductionSecrets) {
         throw new Error(
-          `[FATAL DB LOAD ERROR] Refusing to fall back to demo/ephemeral data while PostgreSQL is unreachable: ${pgResult.error}`
+          `[FATAL DB LOAD ERROR] Refusing to fall back to demo/local storage while PostgreSQL is unreachable: ${lastPgLoadError}`
         );
       }
       console.error(
-        `[Dharmendra ERP CRITICAL] PostgreSQL read failed (${pgResult.error}). Refusing to overwrite database with seed data.`
+        `[Dharmendra ERP CRITICAL] PostgreSQL health check failed (${lastPgLoadError}). Refusing to overwrite database with seed data.`
       );
+    } else {
+      const pgResult = await loadRuntimeStateFromPostgresDetailed<ErpDatabaseState>('primary');
+      if (pgResult.status === 'OK' && pgResult.found) {
+        const remote = pgResult.payload;
+        if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
+          const baseState = cfg.localDevStoreAllowed ? createDemoSeedData() : createEmptyProductionState();
+          db = {
+            ...baseState,
+            ...remote,
+          };
+          loadedFromPostgres = true;
+          lastPgVersion = pgResult.version;
+          lastPgLoadError = null;
+          lastPgHydrateAt = Date.now();
+        }
+      } else if (pgResult.status === 'OK' && !pgResult.found) {
+        postgresTableEmpty = true;
+        lastPgLoadError = null;
+      } else if (pgResult.status === 'ERROR') {
+        postgresLoadFailed = true;
+        lastPgLoadError = pgResult.error;
+        // CRITICAL DATA-LOSS GUARD: NEVER overwrite PostgreSQL with demo seed data after a failed read!
+        if (!cfg.localDevStoreAllowed || cfg.strictProductionSecrets) {
+          throw new Error(
+            `[FATAL DB LOAD ERROR] Refusing to fall back to demo/ephemeral data while PostgreSQL is unreachable: ${pgResult.error}`
+          );
+        }
+        console.error(
+          `[Dharmendra ERP CRITICAL] PostgreSQL read failed (${pgResult.error}). Refusing to overwrite database with seed data.`
+        );
+      }
     }
   }
 
-  if (!db && fs.existsSync(storePath)) {
+  if (!cfg.localDevStoreAllowed) {
+    // Production / Vercel: NEVER read local JSON files and NEVER inject ORG-DEMO demo data.
+    if (!db) {
+      db = createEmptyProductionState();
+    }
+  } else if (!db && fs.existsSync(storePath)) {
     try {
       const raw = fs.readFileSync(storePath, 'utf8');
       const parsed = JSON.parse(raw) as ErpDatabaseState;
@@ -430,7 +558,8 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
     db = createDemoSeedData();
   }
 
-  // Only seed PostgreSQL when the table is CONFIRMED EMPTY (status: OK, found: false) — NEVER after a read error
+  // Only seed PostgreSQL when the table is CONFIRMED EMPTY (status: OK, found: false) — NEVER after a read error.
+  // In production / Vercel, seeds an EMPTY schema with ZERO ORG-DEMO rows.
   if (cfg.databaseUrl && !loadedFromPostgres && postgresTableEmpty && !postgresLoadFailed) {
     const seedRes = await saveRuntimeStateToPostgresChecked('primary', db, {
       mergeFn: mergeConcurrentErpStates,
@@ -525,7 +654,7 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
     db.eLogEntries = [];
   }
   const nowIso = new Date().toISOString();
-  if (!Array.isArray(db.eLogTemplates) || db.eLogTemplates.length === 0) {
+  if ((!Array.isArray(db.eLogTemplates) || db.eLogTemplates.length === 0) && (db.organisations[0]?.organisation_id || cfg.localDevStoreAllowed)) {
     const seedOrg = db.organisations[0]?.organisation_id || 'ORG-DEMO';
     const defaultTemplates: ELogTemplate[] = [
       {
@@ -652,7 +781,7 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
     const initialHash = hashSecret(initialPwd);
     const superDevUser: ErpUser = {
       id: 'usr-super-dev',
-      organisation_id: db.organisations[0]?.organisation_id || 'ORG-DEMO',
+      organisation_id: db.organisations[0]?.organisation_id || (cfg.localDevStoreAllowed ? 'ORG-DEMO' : 'PLATFORM_ROOT'),
       name: 'Root Platform Developer',
       email: cfg.superDevEmail,
       mobile: cfg.superDevMobile || '',
@@ -779,24 +908,26 @@ export function saveErpStore(db: ErpDatabaseState): void {
   const backupPath = getBackupPath();
   cachedDb = db;
   cachedDbDir = getDataDir();
-  // Maintain a rolling verified backup snapshot before atomic replacement (best-effort on serverless)
-  try {
-    if (fs.existsSync(storePath)) {
-      const stat = fs.statSync(storePath);
-      if (stat.size > 2) {
-        const bakTmp = `${backupPath}.tmp`;
-        fs.copyFileSync(storePath, bakTmp);
-        fs.renameSync(bakTmp, backupPath);
+  const cfg = loadAndValidateEnv();
+  // Persist local JSON ONLY in explicitly permitted local dev/test — NEVER in production or Vercel.
+  if (cfg.localDevStoreAllowed) {
+    try {
+      if (fs.existsSync(storePath)) {
+        const stat = fs.statSync(storePath);
+        if (stat.size > 2) {
+          const bakTmp = `${backupPath}.tmp`;
+          fs.copyFileSync(storePath, bakTmp);
+          fs.renameSync(bakTmp, backupPath);
+        }
       }
+      const tmpPath = `${storePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+      fs.renameSync(tmpPath, storePath);
+    } catch {
+      // Non-fatal on read-only local filesystems when Supabase PostgreSQL is configured
     }
-    const tmpPath = `${storePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-    fs.renameSync(tmpPath, storePath);
-  } catch {
-    // Non-fatal on read-only serverless filesystems when Supabase PostgreSQL is configured
   }
 
-  const cfg = loadAndValidateEnv();
   if (cfg.databaseUrl) {
     // NEVER queue a destructive blind overwrite while initial load failed on an unverified DB connection
     if (lastPgLoadError) {

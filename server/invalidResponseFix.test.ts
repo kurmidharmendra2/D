@@ -365,6 +365,78 @@ async function main() {
     assert.equal(baseHealthJson.databaseConfig.valid, false);
     assert.equal(baseHealthJson.databaseConfig.hostname, 'base');
     assert(baseHealthJson.databaseConfig.issues.length > 0);
+
+    const vercelNoDbOrgs = runVercelSimSubprocess(
+      {
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        NODE_ENV: 'production',
+        APP_ENV: 'production',
+        STRICT_PRODUCTION_SECRETS: 'false',
+        DATABASE_URL: '',
+        SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+        BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
+        ERP_DATA_DIR: path.join(tmpDir, 'vercel-no-db'),
+      },
+      '/api/auth/organisations'
+    );
+    assert.equal(vercelNoDbOrgs.status, 503);
+    assert(!vercelNoDbOrgs.body.includes('ORG-DEMO'), 'Production must NEVER return ORG-DEMO');
+    const vercelNoDbOrgsJson = JSON.parse(vercelNoDbOrgs.body) as {
+      code: string;
+      storageMode?: string;
+      knownOrganisations?: unknown;
+    };
+    assert.equal(vercelNoDbOrgsJson.code, 'DATABASE_NOT_CONFIGURED');
+    assert.notEqual(vercelNoDbOrgsJson.storageMode, 'LOCAL_DEV_STORE');
+    assert.equal(vercelNoDbOrgsJson.knownOrganisations, undefined);
+
+    const vercelNoDbHealth = runVercelSimSubprocess(
+      {
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        NODE_ENV: 'production',
+        APP_ENV: 'production',
+        STRICT_PRODUCTION_SECRETS: 'false',
+        DATABASE_URL: '',
+        SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+        BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
+        ERP_DATA_DIR: path.join(tmpDir, 'vercel-no-db-health'),
+      },
+      '/api/health'
+    );
+    assert.equal(vercelNoDbHealth.status, 200);
+    const vercelNoDbHealthJson = JSON.parse(vercelNoDbHealth.body) as {
+      storageMode: string;
+      persistenceMode: string;
+      pgVerified: boolean;
+    };
+    assert.equal(vercelNoDbHealthJson.storageMode, 'VERCEL_MISSING_DATABASE_URL');
+    assert.equal(vercelNoDbHealthJson.persistenceMode, 'VERCEL_MISSING_DATABASE_URL');
+    assert.equal(vercelNoDbHealthJson.pgVerified, false);
+
+    // Confirm unverified DB URL NEVER claims SUPABASE_POSTGRESQL
+    const unverifiedHealth = runVercelSimSubprocess(
+      {
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        NODE_ENV: 'production',
+        APP_ENV: 'production',
+        STRICT_PRODUCTION_SECRETS: 'false',
+        DATABASE_URL: 'postgresql://user:secret@db.unreachable.invalid:5432/postgres',
+        SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+        BACKUP_ENCRYPTION_KEY: 'test-backup-secret-0123456789abcdef',
+        ERP_DATA_DIR: path.join(tmpDir, 'vercel-unverified-health'),
+      },
+      '/api/health'
+    );
+    assert.equal(unverifiedHealth.status, 200);
+    const unverifiedHealthJson = JSON.parse(unverifiedHealth.body) as {
+      storageMode: string;
+      pgVerified: boolean;
+    };
+    assert.notEqual(unverifiedHealthJson.storageMode, 'SUPABASE_POSTGRESQL');
+    assert.equal(unverifiedHealthJson.pgVerified, false);
     passed++;
   }
 
