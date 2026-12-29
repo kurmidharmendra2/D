@@ -52,6 +52,7 @@ import {
 import { HelpingBot } from './components/erp/HelpingBot';
 import { GuestRoleSwitcherBar } from './components/erp/GuestRoleSwitcherBar';
 import { CentralNotificationBell } from './components/erp/CentralNotificationBell';
+import { ErpLoadingSkeleton } from './components/ui/ErpDesignSystem';
 import {
   ENTERPRISE_SUITE_MODULES,
   SUITE_CATEGORIES,
@@ -80,28 +81,14 @@ const TrainingComplianceView = lazy(() => import('./components/erp/TrainingCompl
 const IndustryOpsView = lazy(() => import('./components/erp/IndustryOpsView').then((m) => ({ default: m.IndustryOpsView })));
 const ELogView = lazy(() => import('./components/erp/ELogView').then((m) => ({ default: m.ELogView })));
 const EnterpriseSuiteView = lazy(() => import('./components/erp/EnterpriseSuiteView').then((m) => ({ default: m.EnterpriseSuiteView })));
+const EnterpriseEmailView = lazy(() => import('./components/erp/EnterpriseEmailView').then((m) => ({ default: m.EnterpriseEmailView })));
+const GlobalComplianceView = lazy(() => import('./components/erp/GlobalComplianceView').then((m) => ({ default: m.GlobalComplianceView })));
 const BulkMasterHubView = lazy(() => import('./components/erp/BulkMasterHubView').then((m) => ({ default: m.BulkMasterHubView })));
 const ScadaMonitoringView = lazy(() => import('./components/erp/ScadaMonitoringView').then((m) => ({ default: m.ScadaMonitoringView })));
 const RootControlCentreView = lazy(() => import('./components/erp/RootControlCentreView').then((m) => ({ default: m.RootControlCentreView })));
 
 const ModuleLoadingFallback: React.FC = () => (
-  <div
-    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md p-6 space-y-4 animate-pulse"
-    aria-busy="true"
-    aria-label="Loading module"
-  >
-    <div className="flex items-center justify-between gap-4">
-      <div className="h-5 w-48 bg-slate-200 dark:bg-slate-800 rounded" />
-      <div className="h-7 w-28 bg-slate-200 dark:bg-slate-800 rounded" />
-    </div>
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <div className="h-20 bg-slate-100 dark:bg-slate-800/70 rounded" />
-      <div className="h-20 bg-slate-100 dark:bg-slate-800/70 rounded" />
-      <div className="h-20 bg-slate-100 dark:bg-slate-800/70 rounded" />
-      <div className="h-20 bg-slate-100 dark:bg-slate-800/70 rounded" />
-    </div>
-    <div className="h-56 bg-slate-100 dark:bg-slate-800/60 rounded" />
-  </div>
+  <ErpLoadingSkeleton label="Loading module" />
 );
 
 type WorkspaceRouteKey =
@@ -662,6 +649,12 @@ const ErpWorkspaceShell: React.FC = () => {
       case 'root_control':
         return <RootControlCentreView />;
       default:
+        if (activeModule === 'suite_email') {
+          return <EnterpriseEmailView onNavigateModule={setActiveModule} />;
+        }
+        if (activeModule === 'suite_komrisk') {
+          return <GlobalComplianceView onNavigateModule={setActiveModule} />;
+        }
         if (isSuiteModuleKey(activeModule)) {
           return <EnterpriseSuiteView moduleKey={activeModule} onNavigateModule={setActiveModule} />;
         }
@@ -836,10 +829,10 @@ const ErpWorkspaceShell: React.FC = () => {
                           }}
                           className={`flex-1 flex items-center ${
                             collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
-                          } py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap min-w-0 ${
+                          } py-2 rounded-lg text-xs font-medium transition-all duration-150 whitespace-nowrap min-w-0 ${
                             active
-                              ? 'bg-blue-600 text-white font-semibold shadow-sm'
-                              : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                              ? 'bg-gradient-to-r from-blue-600 to-blue-700 text-white font-semibold shadow-sm shadow-blue-950/40'
+                              : 'text-slate-300 hover:bg-slate-800/75 hover:text-white'
                           }`}
                         >
                           <span className="flex items-center gap-2.5 truncate">
@@ -928,7 +921,7 @@ const ErpWorkspaceShell: React.FC = () => {
         : '';
 
   return (
-    <div className={`min-h-screen flex bg-[#F5F7FA] dark:bg-slate-950 text-slate-900 dark:text-slate-100 ${rootFontScaleClass}`}>
+    <div className={`min-h-screen flex bg-[#f4f7fb] dark:bg-[#060d1a] text-slate-900 dark:text-slate-100 ${rootFontScaleClass}`}>
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex">{renderSidebar(false)}</aside>
 
@@ -943,7 +936,7 @@ const ErpWorkspaceShell: React.FC = () => {
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Enterprise Shell Top Bar */}
-        <header className="h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 lg:px-6 flex items-center justify-between gap-4 shrink-0">
+        <header className="h-14 sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-4 lg:px-6 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"

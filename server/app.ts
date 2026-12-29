@@ -1,6 +1,6 @@
 import express from 'express';
 import dotenv from 'dotenv';
-import { loadAndValidateEnv } from './envConfig.ts';
+import { getSafeConfigDiagnostics, loadAndValidateEnv } from './envConfig.ts';
 import { createErpRouter } from './erpRoutes.ts';
 import {
   flushPendingPostgresWrites,
@@ -110,16 +110,51 @@ export function createExpressApp(): express.Express {
       message: 'AI assistant rate limit reached. Please retry shortly.',
     })
   );
+  app.use(
+    '/api/email/send',
+    createDistributedRateLimiter({
+      name: 'email_send',
+      maxRequests: 30,
+      windowMs: 60 * 1000,
+      message: 'Email sending rate limit reached. Please wait a minute before sending again.',
+    })
+  );
+  app.use(
+    '/api/email/sync',
+    createDistributedRateLimiter({
+      name: 'email_sync',
+      maxRequests: 15,
+      windowMs: 60 * 1000,
+      message: 'Inbox sync rate limit reached. Please wait before syncing again.',
+    })
+  );
+  app.use(
+    '/api/email/attachments',
+    createDistributedRateLimiter({
+      name: 'email_attachments',
+      maxRequests: 40,
+      windowMs: 60 * 1000,
+      message: 'Attachment upload rate limit reached. Please retry shortly.',
+    })
+  );
 
   app.get('/api/health', async (_req, res) => {
     const envCfg = loadAndValidateEnv();
     let schemaCheck: Awaited<ReturnType<typeof getPostgresSchemaCheck>> | undefined;
+    let dbCheckAttempted = false;
+    let dbConnected: boolean | null = null;
     if (envCfg.databaseUrl && _req.query.checkDb === '1') {
-      await checkPostgresHealth();
+      dbCheckAttempted = true;
+      const health = await checkPostgresHealth();
+      dbConnected = health.ok;
       schemaCheck = await getPostgresSchemaCheck();
     }
     const pgStatus = getPostgresReadinessStatus();
     const persistence = getPersistenceStatus();
+    const configDiagnostics = getSafeConfigDiagnostics({
+      dbCheckAttempted,
+      dbConnected,
+    });
     res.json({
       ok: true,
       success: true,
@@ -141,6 +176,7 @@ export function createExpressApp(): express.Express {
       pgVersion: persistence.pgVersion,
       rateLimiter: getRateLimiterStatus().mode,
       secretsMode: envCfg.secretsMode,
+      configDiagnostics,
     });
   });
 

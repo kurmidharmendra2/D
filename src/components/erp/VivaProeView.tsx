@@ -166,18 +166,18 @@ export const VivaProeView: React.FC<VivaProeViewProps> = ({ onNavigateModule }) 
 
   return (
     <div className="space-y-4">
-      {/* Module Header matching existing ERP design system */}
-      <div className={`${CARD_CLS} p-4 flex flex-wrap items-center justify-between gap-3`}>
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-blue-700 text-white flex items-center justify-center shrink-0">
+      {/* Module Header matching unified enterprise design system */}
+      <div className="erp-card erp-header-wash p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-blue-800 text-white flex items-center justify-center shrink-0 shadow-sm">
             <FlaskConical className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <h1 className="text-base font-bold text-slate-900 dark:text-white truncate">
+            <h1 className="text-base font-bold font-display text-slate-900 dark:text-white truncate">
               VIVA-ProE | Drug Testing &amp; Toxicology Laboratory
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tenant: <span className="font-mono font-semibold">{activeOrgId}</span> · Integrated with SAP QM, LIMS, SAP MM, EDMS, SAP PM &amp; BI
+              Tenant: <span className="font-mono font-semibold text-blue-700 dark:text-sky-400">{activeOrgId}</span> · Integrated with SAP QM, LIMS, SAP MM, EDMS, SAP PM &amp; BI
             </p>
           </div>
         </div>
@@ -185,7 +185,7 @@ export const VivaProeView: React.FC<VivaProeViewProps> = ({ onNavigateModule }) 
           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
             <WifiOff className="w-3 h-3 text-amber-600" /> Manual / File Import Mode
           </span>
-          <button type="button" onClick={() => void loadData()} className={BTN_SECONDARY_CLS}>
+          <button type="button" onClick={() => void loadData()} className="erp-btn-secondary">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
         </div>

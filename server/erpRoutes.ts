@@ -30,6 +30,8 @@ import { mountEnterprisePlatformRoutes } from './enterprisePlatformRoutes.ts';
 import { mountRootControlRoutes } from './rootControlRoutes.ts';
 import { mountFoundationRoutes } from './foundationRoutes.ts';
 import { mountRootAuthRoutes } from './rootAuthRoutes.ts';
+import { mountEmailRoutes } from './emailRoutes.ts';
+import { mountGlobalComplianceRoutes } from './globalComplianceRoutes.ts';
 import {
   appendRootSecurityEvent,
   ensureRootSecurityState,
@@ -5963,6 +5965,16 @@ Screen context: module=${currentModule}, authenticated=${isAuthenticated}, role=
   });
 
   mountVivaProeRoutes(router, {
+    requireAuth,
+    resolveEffectiveOrg,
+  });
+
+  mountEmailRoutes(router, {
+    requireAuth,
+    resolveEffectiveOrg,
+  });
+
+  mountGlobalComplianceRoutes(router, {
     requireAuth,
     resolveEffectiveOrg,
   });

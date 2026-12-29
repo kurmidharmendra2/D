@@ -47,6 +47,30 @@ export interface ValidatedEnvConfig {
   secretsMode: 'CONFIGURED' | 'EPHEMERAL_FALLBACK';
 }
 
+export type SecretConfigStatus = 'VALID' | 'MISSING' | 'INVALID';
+export type DatabaseConfigStatus = 'CONFIGURED' | 'MISSING' | 'INVALID' | 'CONNECTION FAILED';
+
+export interface SafeConfigDiagnostics {
+  database: DatabaseConfigStatus;
+  databaseIssues: string[];
+  sessionSecret: SecretConfigStatus;
+  sessionSecretIssues: string[];
+  backupEncryptionKey: SecretConfigStatus;
+  backupEncryptionKeyIssues: string[];
+  mfaService: 'READY' | 'NOT READY';
+  productionConfiguration: 'READY' | 'NOT READY';
+  missingVariables: string[];
+  invalidVariables: string[];
+  runtime: {
+    appEnv: AppEnvironment;
+    isProduction: boolean;
+    isVercelRuntime: boolean;
+    isVercelProduction: boolean;
+    strictProductionSecrets: boolean;
+    localDevStoreAllowed: boolean;
+  };
+}
+
 const INVALID_PLACEHOLDER_HOSTS = new Set([
   'base',
   'host',
@@ -415,13 +439,20 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
   const errors: string[] = [];
   const warnings: string[] = [];
 
+  const missingOrWeakReason = (varName: string, rawVal: string): string => {
+    if (!rawVal) return `${varName} is missing (must be at least 32 characters).`;
+    if (isWeakPlaceholder(rawVal)) return `${varName} uses a weak placeholder value (must be cryptographically random).`;
+    if (rawVal.length < 32) return `${varName} is too short (must be at least 32 characters).`;
+    return `${varName} is invalid.`;
+  };
+
   if (!hasValidSessionSecret) {
-    const msg = 'SESSION_SECRET must be explicitly configured with at least 32 characters in production.';
+    const msg = missingOrWeakReason('SESSION_SECRET', rawSessionSecret);
     if (requireConfiguredSecrets) errors.push(msg);
     else if (isProduction || appEnv === 'staging') warnings.push(msg);
   }
   if (!hasValidBackupKey) {
-    const msg = 'BACKUP_ENCRYPTION_KEY must be explicitly configured with at least 32 characters in production.';
+    const msg = missingOrWeakReason('BACKUP_ENCRYPTION_KEY', rawBackupKey);
     if (requireConfiguredSecrets) errors.push(msg);
     else if (isProduction || appEnv === 'staging') warnings.push(msg);
   }
@@ -429,7 +460,7 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
     const detail = databaseUrlDiagnostics.issues.join(' ');
     const msg = databaseUrlInvalid
       ? `DATABASE_URL is invalid (host=${databaseUrlDiagnostics.hostname || 'unparsed'}): ${detail}`
-      : 'DATABASE_URL must be configured with a valid postgres:// or postgresql:// connection string in production.';
+      : 'DATABASE_URL is missing (must be a valid postgres:// or postgresql:// connection string).';
     if (enforceStrictSecrets) errors.push(msg);
     else if (databaseUrlInvalid || isProduction || appEnv === 'staging') warnings.push(msg);
   }
@@ -542,4 +573,101 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
   }
 
   return cachedConfig;
+}
+
+/**
+ * Pure, non-throwing, secret-free server configuration diagnostics.
+ * Safe to invoke even when loadAndValidateEnv() throws on incomplete production configuration.
+ * NEVER returns secret values, passwords, database URLs, or key material.
+ */
+export function getSafeConfigDiagnostics(options?: {
+  dbConnected?: boolean | null;
+  dbCheckAttempted?: boolean;
+  mfaKeyDecryptable?: boolean | null;
+}): SafeConfigDiagnostics {
+  const appEnv = resolveAppEnv();
+  const vercelEnv = cleanEnvValue(process.env.VERCEL_ENV).toLowerCase();
+  const isVercelRuntime = process.env.VERCEL === '1' || Boolean(vercelEnv);
+  const isVercelProduction = vercelEnv === 'production' || (process.env.VERCEL === '1' && appEnv === 'production');
+  const isProduction = appEnv === 'production' || vercelEnv === 'production';
+  const strictProductionSecrets = cleanEnvValue(process.env.STRICT_PRODUCTION_SECRETS).toLowerCase() === 'true';
+  const localDevStoreAllowed = !isProduction && !isVercelRuntime;
+
+  const rawDatabaseUrl = cleanEnvValue(process.env.DATABASE_URL);
+  const rawSessionSecret = cleanEnvValue(process.env.SESSION_SECRET);
+  const rawBackupKey = cleanEnvValue(process.env.BACKUP_ENCRYPTION_KEY);
+
+  const dbDiag = validateDatabaseUrl(rawDatabaseUrl, 'DATABASE_URL');
+  const databaseIssues = [...dbDiag.issues];
+  let database: DatabaseConfigStatus;
+  if (!dbDiag.configured) {
+    database = 'MISSING';
+    if (cleanEnvValue(process.env.POSTGRES_URL) || cleanEnvValue(process.env.SUPABASE_DB_URL)) {
+      databaseIssues.push(
+        'Alternate database variable detected (POSTGRES_URL/SUPABASE_DB_URL), but DATABASE_URL is authoritative and must be set explicitly.'
+      );
+    }
+  } else if (!dbDiag.valid) {
+    database = 'INVALID';
+  } else if (options?.dbCheckAttempted && options.dbConnected === false) {
+    database = 'CONNECTION FAILED';
+    databaseIssues.push('PostgreSQL connectivity check (SELECT 1) failed.');
+  } else {
+    database = 'CONFIGURED';
+  }
+
+  const evalSecret = (name: string, rawVal: string): { status: SecretConfigStatus; issues: string[] } => {
+    if (!rawVal) return { status: 'MISSING', issues: [`${name} is not set.`] };
+    const issues: string[] = [];
+    if (isWeakPlaceholder(rawVal)) {
+      issues.push(`${name} contains a placeholder value.`);
+    }
+    if (rawVal.length < 32) {
+      issues.push(`${name} must be at least 32 characters.`);
+    }
+    return issues.length > 0 ? { status: 'INVALID', issues } : { status: 'VALID', issues: [] };
+  };
+
+  const sessionEval = evalSecret('SESSION_SECRET', rawSessionSecret);
+  const backupEval = evalSecret('BACKUP_ENCRYPTION_KEY', rawBackupKey);
+
+  const missingVariables: string[] = [];
+  const invalidVariables: string[] = [];
+  if (database === 'MISSING') missingVariables.push('DATABASE_URL');
+  if (database === 'INVALID') invalidVariables.push('DATABASE_URL');
+  if (sessionEval.status === 'MISSING') missingVariables.push('SESSION_SECRET');
+  if (sessionEval.status === 'INVALID') invalidVariables.push('SESSION_SECRET');
+  if (backupEval.status === 'MISSING') missingVariables.push('BACKUP_ENCRYPTION_KEY');
+  if (backupEval.status === 'INVALID') invalidVariables.push('BACKUP_ENCRYPTION_KEY');
+
+  const mfaService: 'READY' | 'NOT READY' =
+    sessionEval.status === 'VALID' && options?.mfaKeyDecryptable !== false ? 'READY' : 'NOT READY';
+  const productionConfiguration: 'READY' | 'NOT READY' =
+    database === 'CONFIGURED' &&
+    sessionEval.status === 'VALID' &&
+    backupEval.status === 'VALID' &&
+    mfaService === 'READY'
+      ? 'READY'
+      : 'NOT READY';
+
+  return {
+    database,
+    databaseIssues,
+    sessionSecret: sessionEval.status,
+    sessionSecretIssues: sessionEval.issues,
+    backupEncryptionKey: backupEval.status,
+    backupEncryptionKeyIssues: backupEval.issues,
+    mfaService,
+    productionConfiguration,
+    missingVariables,
+    invalidVariables,
+    runtime: {
+      appEnv,
+      isProduction,
+      isVercelRuntime,
+      isVercelProduction,
+      strictProductionSecrets,
+      localDevStoreAllowed,
+    },
+  };
 }

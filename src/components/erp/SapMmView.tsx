@@ -168,21 +168,26 @@ export const SapMmView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
-            Procurement & Materials Management — Materials Management & Procurement
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Purchase Requisitions, RFQ bidding, Purchase Orders & Vendor Scoring · Approving a PO notifies Security Gate & Warehouse automatically
-          </p>
+      <div className="erp-card erp-header-wash px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-blue-800 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <ShoppingCart className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold font-display text-slate-900 dark:text-white tracking-tight">
+              Procurement &amp; Materials Management
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Purchase Requisitions, RFQ bidding, Purchase Orders &amp; Vendor Scoring · Approving a PO notifies Security Gate &amp; Warehouse automatically
+            </p>
+          </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <DocumentAttachmentsButton module="mm" recordRef="MM-PROCUREMENT" />
           <button
             type="button"
             onClick={() => handleExport('excel')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 rounded hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            className="erp-btn-secondary"
           >
             <Download className="w-3.5 h-3.5" />
             Excel
@@ -190,7 +195,7 @@ export const SapMmView: React.FC = () => {
           <button
             type="button"
             onClick={() => handleExport('pdf')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 rounded hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            className="erp-btn-secondary"
           >
             <FileText className="w-3.5 h-3.5" />
             PDF

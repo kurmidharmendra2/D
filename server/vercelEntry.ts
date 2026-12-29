@@ -5,6 +5,7 @@ import {
   flushPendingPostgresWrites,
   refreshStoreFromPostgresIfStale,
 } from './app.ts';
+import { getSafeConfigDiagnostics } from './envConfig.ts';
 import { buildErrorEnvelope, classifyServerError, resolveRequestId, sanitizeErrorForLog } from './apiResponse.ts';
 
 let cachedApp: ReturnType<typeof createExpressApp> | null = null;
@@ -57,7 +58,14 @@ function writeJsonFallback(
     res.statusCode = classified.status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    res.end(JSON.stringify(buildErrorEnvelope(classified.code, classified.message, errorId)));
+    const envelope = buildErrorEnvelope(classified.code, classified.message, errorId);
+    res.end(
+      JSON.stringify(
+        classified.code === 'SERVER_CONFIG_ERROR'
+          ? { ...envelope, configDiagnostics: getSafeConfigDiagnostics() }
+          : envelope
+      )
+    );
   } catch {
     // Response stream already closed
   }
@@ -71,6 +79,26 @@ export default async function handler(req: Request, res: Response): Promise<void
   try {
     app = cachedApp ?? getOrCreateApp();
   } catch (err) {
+    if (isHealthCheck) {
+      const diagnostics = getSafeConfigDiagnostics();
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.end(
+        JSON.stringify({
+          ok: false,
+          success: false,
+          service: 'dharmendra-erp-api',
+          runtime: 'vercel-serverless',
+          code: 'SERVER_CONFIG_ERROR',
+          configDiagnostics: diagnostics,
+          message:
+            'Production configuration is incomplete. Review configDiagnostics and update Vercel Environment Variables.',
+          timestamp: new Date().toISOString(),
+        })
+      );
+      return;
+    }
     writeJsonFallback(req, res, cachedAppInitError ?? err, 'app_bootstrap');
     return;
   }

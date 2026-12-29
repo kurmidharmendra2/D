@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
-import { parseApiResponse } from '../../utils/safeFetchJson';
+import { parseApiResponse, toSafeErrorText } from '../../utils/safeFetchJson';
 
 const HERO_IMG_PATH = '/src/assets/images/erp_promo_hero_1797614949066.jpg';
 const OPS_IMG_PATH = '/src/assets/images/erp_logistics_operations_1797614950233.jpg';
@@ -31,9 +31,9 @@ const ERP_FUNCTIONAL_SUITES = [
     modules: 'Finance & Accounting · CO · AA · Tax · Treasury',
     summary:
       'General Ledger, AP/AR invoicing, asset depreciation, GST/TDS/e-Way Bill compliance, bank reconciliation, and profit centers.',
-    barClass: 'from-blue-600 to-indigo-600',
-    iconBgClass: 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300',
-    accentTextClass: 'text-indigo-700 dark:text-indigo-400',
+    barClass: 'from-blue-700 to-blue-500',
+    iconBgClass: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300',
+    accentTextClass: 'text-blue-700 dark:text-sky-400',
     icon: Landmark,
   },
   {
@@ -42,9 +42,9 @@ const ERP_FUNCTIONAL_SUITES = [
     modules: 'Procurement & Materials Management · IM · WM · SD · TM',
     summary:
       'PR/RFQ/PO approvals, GRN with QC hold, bin/rack lot tracking, MRP shortage PRs, sales dispatch, and shipment costing.',
-    barClass: 'from-emerald-500 to-teal-600',
-    iconBgClass: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300',
-    accentTextClass: 'text-emerald-700 dark:text-emerald-400',
+    barClass: 'from-sky-600 to-blue-600',
+    iconBgClass: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300',
+    accentTextClass: 'text-blue-700 dark:text-sky-400',
     icon: Boxes,
   },
   {
@@ -53,9 +53,9 @@ const ERP_FUNCTIONAL_SUITES = [
     modules: 'Production Planning · MES · QM · PM · PLM · PS',
     summary:
       'BOM & R&D formula promotion, execution & packing records, inspection release, CAPA, calibration, and CapEx WBS.',
-    barClass: 'from-amber-500 to-orange-600',
-    iconBgClass: 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300',
-    accentTextClass: 'text-amber-700 dark:text-amber-400',
+    barClass: 'from-blue-800 to-blue-600',
+    iconBgClass: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300',
+    accentTextClass: 'text-blue-700 dark:text-sky-400',
     icon: Factory,
   },
   {
@@ -64,9 +64,9 @@ const ERP_FUNCTIONAL_SUITES = [
     modules: 'Human Capital Management · Payroll · Exit · Gate · Admin',
     summary:
       'Biometric attendance, statutory payroll posted to FI, multi-dept Exit FnF settlement, material gate pass, and tenant RBAC.',
-    barClass: 'from-violet-600 to-fuchsia-600',
-    iconBgClass: 'bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300',
-    accentTextClass: 'text-violet-700 dark:text-violet-400',
+    barClass: 'from-slate-800 to-blue-700',
+    iconBgClass: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300',
+    accentTextClass: 'text-blue-700 dark:text-sky-400',
     icon: Users,
   },
 ];
@@ -75,22 +75,22 @@ const PROMO_METRICS = [
   {
     value: '15+ Modules',
     label: 'Unified Finance, SCM, Ops, QA & HR',
-    colorClass: 'text-indigo-700 dark:text-indigo-400',
+    colorClass: 'text-blue-800 dark:text-sky-300',
   },
   {
     value: '12+ Industries',
     label: 'Manufacturing, Pharma, Retail, IT, Auto & More',
-    colorClass: 'text-emerald-700 dark:text-emerald-400',
+    colorClass: 'text-blue-800 dark:text-sky-300',
   },
   {
     value: 'Excel & PDF',
     label: 'Stock, BOM, Vendors, PO, Ledger & Bulk Import',
-    colorClass: 'text-amber-700 dark:text-amber-400',
+    colorClass: 'text-blue-800 dark:text-sky-300',
   },
   {
-    value: 'AI + Voice Bot',
-    label: 'Multimodal File Help & Neural Voice Assistant',
-    colorClass: 'text-violet-700 dark:text-violet-400',
+    value: 'Audit Ready',
+    label: 'Multi-Tenant RBAC & Tamper-Evident Logs',
+    colorClass: 'text-blue-800 dark:text-sky-300',
   },
 ];
 
@@ -227,7 +227,7 @@ export const AuthPortal: React.FC<{
       } else if (typeof res.remainingAttempts === 'number') {
         setRemainingAttempts(res.remainingAttempts);
       }
-      setLocalError(res.error || 'Sign-in failed.');
+      setLocalError(toSafeErrorText(res.error, 'Sign-in failed.'));
     } else {
       setLockedUntilIso(null);
       setRemainingAttempts(null);
@@ -254,7 +254,7 @@ export const AuthPortal: React.FC<{
       newPassword: fpNewPassword,
     });
     if (!res.ok) {
-      setFpError(res.error || 'Could not create password reset approval ticket.');
+      setFpError(toSafeErrorText(res.error, 'Could not create password reset approval ticket.'));
       return;
     }
     setFpSuccessMsg(
@@ -285,7 +285,7 @@ export const AuthPortal: React.FC<{
       newPassword: actPassword,
     });
     if (!res.ok) {
-      setActError(res.error || 'Could not activate account.');
+      setActError(toSafeErrorText(res.error, 'Could not activate account.'));
       return;
     }
     setActSuccess(res.message || 'Account activated. You may now sign in with your new password.');
@@ -321,7 +321,7 @@ export const AuthPortal: React.FC<{
         setSaLockedUntilIso(res.lockedUntil);
         setNowTs(Date.now());
       }
-      setSaError(res.error || 'Invalid credentials.');
+      setSaError(toSafeErrorText(res.error, 'Invalid credentials.'));
     }
   };
 
@@ -352,7 +352,7 @@ export const AuthPortal: React.FC<{
         if (data?.code === 'MFA_KEY_MISMATCH') {
           setSaMfaKeyMismatch(true);
         }
-        setSaError(data.error || 'MFA verification failed.');
+        setSaError(toSafeErrorText(data.error, 'MFA verification failed.'));
         return;
       }
       await completeExternalLogin(
@@ -393,7 +393,7 @@ export const AuthPortal: React.FC<{
       });
       const data = await parseApiResponse<{ ok?: boolean; error?: string; message?: string }>(res);
       if (!res.ok || !data.ok) {
-        setSaError(data.error || 'Bootstrap initialization failed.');
+        setSaError(toSafeErrorText(data.error, 'Bootstrap initialization failed.'));
         return;
       }
       setSaBootstrapRequired(false);
@@ -421,7 +421,7 @@ export const AuthPortal: React.FC<{
       });
       const data = await parseApiResponse<{ ok?: boolean; error?: string; message?: string }>(res);
       if (!res.ok || !data.ok) {
-        setSaError(data.error || 'Could not initiate recovery.');
+        setSaError(toSafeErrorText(data.error, 'Could not initiate recovery.'));
         return;
       }
       setSaRecInitiated(true);
@@ -463,7 +463,7 @@ export const AuthPortal: React.FC<{
         if (data.code === 'MFA_KEY_MISMATCH' && data.canResetWithOtp) {
           setSaCanResetUnreadableMfa(true);
         }
-        setSaError(data.error || 'Recovery failed.');
+        setSaError(toSafeErrorText(data.error, 'Recovery failed.'));
         return;
       }
       setSaRecInitiated(false);
@@ -492,21 +492,21 @@ export const AuthPortal: React.FC<{
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-[#f4f7fb] dark:bg-[#060d1a] text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Top Navigation Bar with Corner Super-Super Admin Direct Login */}
-      <header className="px-6 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-        <span className="text-lg font-bold tracking-tight font-display whitespace-nowrap shrink-0 bg-gradient-to-r from-indigo-600 via-blue-600 to-teal-600 bg-clip-text text-transparent">
+      <header className="px-6 py-3.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex items-center justify-between gap-4">
+        <span className="text-lg font-bold tracking-tight font-display whitespace-nowrap shrink-0 bg-gradient-to-r from-blue-900 via-blue-700 to-sky-600 dark:from-white dark:to-sky-400 bg-clip-text text-transparent">
           Dharmendra ERP
         </span>
 
         <nav className="hidden xl:flex items-center gap-6 text-xs font-medium text-slate-600 dark:text-slate-300">
-          <a href="#erp-suites" className="hover:text-indigo-600 dark:hover:text-indigo-400 whitespace-nowrap shrink-0">
+          <a href="#erp-suites" className="hover:text-blue-700 dark:hover:text-sky-400 whitespace-nowrap shrink-0 transition-colors">
             ERP Modules
           </a>
-          <a href="#operations-showcase" className="hover:text-emerald-600 dark:hover:text-emerald-400 whitespace-nowrap shrink-0">
+          <a href="#operations-showcase" className="hover:text-blue-700 dark:hover:text-sky-400 whitespace-nowrap shrink-0 transition-colors">
             Exports &amp; Industries
           </a>
-          <a href="#tenant-directory" className="hover:text-amber-600 dark:hover:text-amber-400 whitespace-nowrap shrink-0">
+          <a href="#tenant-directory" className="hover:text-blue-700 dark:hover:text-sky-400 whitespace-nowrap shrink-0 transition-colors">
             Organisations
           </a>
         </nav>
@@ -516,7 +516,7 @@ export const AuthPortal: React.FC<{
             type="button"
             onClick={onToggleDark}
             aria-label="Toggle theme"
-            className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800 transition-colors"
           >
             {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
@@ -524,7 +524,7 @@ export const AuthPortal: React.FC<{
             type="button"
             disabled={isBusy}
             onClick={() => void loginAsGuestDemo()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 text-white hover:brightness-110 whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="erp-btn-primary px-3.5 py-2"
           >
             <Eye className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Login as Guest (Demo Mode)</span>
@@ -537,8 +537,8 @@ export const AuthPortal: React.FC<{
       <main className="flex-1 max-w-7xl mx-auto w-full px-6 py-8 space-y-8">
         {/* Top Promotional Hero + Right Strict Password Login Card */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-stretch">
-          {/* Left 7 Cols: Vibrant Promotional Showcase Banner */}
-          <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl overflow-hidden bg-gradient-to-br from-indigo-700 via-blue-700 to-teal-600 text-white border border-indigo-600/40">
+          {/* Left 7 Cols: Corporate Blue Promotional Showcase Banner */}
+          <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl overflow-hidden erp-hero-gradient text-white border border-blue-900/30 shadow-[0_12px_32px_rgba(11,31,59,0.2)]">
             <div className="relative flex-1 min-h-[260px] flex flex-col justify-end p-7 sm:p-8 overflow-hidden">
               {!heroImgFailed && (
                 <img
@@ -549,24 +549,24 @@ export const AuthPortal: React.FC<{
                   className="absolute inset-0 w-full h-full object-cover"
                 />
               )}
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-indigo-950/65 to-blue-900/35" />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#081529]/95 via-[#0b2347]/72 to-[#0a4aa8]/35" />
 
               <div className="relative z-10 space-y-3 max-w-2xl">
-                <p className="text-xs font-semibold tracking-wide uppercase text-amber-300">
-                  All-in-One Multi-Tenant SAP Cloud Suite
+                <p className="text-xs font-semibold tracking-wide text-sky-200">
+                  All-in-One Multi-Tenant Enterprise Cloud Suite
                 </p>
                 <h1 className="text-3xl sm:text-4xl font-bold tracking-tight font-display text-balance leading-[1.15] text-white">
-                  Unify Finance, Warehouse, Operations, QA &amp; Payroll in One Vibrant Platform.
+                  Unify Finance, Warehouse, Operations, QA &amp; Payroll in One Platform.
                 </h1>
                 <p className="text-sm text-slate-100/90 leading-relaxed max-w-xl">
-                  Built for Manufacturing, Pharma, Trading, Retail, FMCG, IT Services, Construction, Logistics, Automotive, and more with strict <span className="font-mono font-semibold text-teal-200">Organisation_ID</span> isolation, Admin-governed access, Excel &amp; PDF exports, and voice-powered AI support.
+                  Built for Manufacturing, Pharma, Trading, Retail, FMCG, IT Services, Construction, Logistics, Automotive, and more with strict <span className="font-mono font-semibold text-sky-200">Organisation_ID</span> isolation, Admin-governed access, Excel &amp; PDF exports, and compliance readiness.
                 </p>
                 <div className="flex flex-wrap items-center gap-3 pt-2">
                   <button
                     type="button"
                     disabled={isBusy}
                     onClick={() => void loginAsGuestDemo()}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-lg bg-amber-400 text-slate-950 hover:bg-amber-300 whitespace-nowrap shrink-0 disabled:opacity-60"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-lg bg-white text-blue-900 hover:bg-blue-50 shadow-sm whitespace-nowrap shrink-0 disabled:opacity-60 transition-colors"
                   >
                     <Eye className="w-4 h-4" />
                     Explore Live Guest Demo (ORG-DEMO)
@@ -574,7 +574,7 @@ export const AuthPortal: React.FC<{
                   <button
                     type="button"
                     onClick={() => authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/25 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/25 whitespace-nowrap shrink-0 transition-colors"
                   >
                     <Building2 className="w-4 h-4" />
                     Staff Sign In
@@ -599,11 +599,11 @@ export const AuthPortal: React.FC<{
           {/* Right 5 Cols: Clean Password-Only Login Card */}
           <div
             ref={authPanelRef}
-            className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5 flex flex-col justify-between"
+            className="lg:col-span-5 erp-card rounded-2xl p-6 sm:p-7 space-y-5 flex flex-col justify-between shadow-[0_8px_28px_rgba(15,23,42,0.06)]"
           >
             <div className="space-y-4">
               <div className="space-y-1">
-                <div className="flex items-center gap-2 text-indigo-700 dark:text-sky-400">
+                <div className="flex items-center gap-2 text-blue-700 dark:text-sky-400">
                   <Lock className="w-4 h-4 shrink-0" />
                   <h2 className="text-base font-bold font-display text-slate-900 dark:text-white">
                     Organisation Staff Sign In
@@ -795,6 +795,7 @@ export const AuthPortal: React.FC<{
               {!opsImgFailed && (
                 <img
                   src={OPS_IMG_PATH}
+                  loading="lazy"
                   alt="Modern warehouse inventory verification and quality inspection lab"
                   referrerPolicy="no-referrer"
                   onError={() => setOpsImgFailed(true)}

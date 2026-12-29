@@ -116,8 +116,8 @@ export const CentralNotificationBell: React.FC<CentralNotificationBellProps> = (
         title="Centralized Notification Centre"
         className={`relative p-2 border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
           open
-            ? 'bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:border-blue-600'
-            : 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            ? 'bg-blue-700 text-white border-blue-700 dark:bg-blue-600 dark:border-blue-600 shadow-xs'
+            : 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 dark:hover:bg-slate-800'
         }`}
       >
         <Bell className="w-4 h-4" />
@@ -135,10 +135,10 @@ export const CentralNotificationBell: React.FC<CentralNotificationBellProps> = (
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-full sm:mt-2 w-[calc(100vw-24px)] sm:w-96 max-h-[75vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 flex flex-col overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-full sm:mt-2 w-[calc(100vw-24px)] sm:w-96 max-h-[75vh] bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700 rounded-xl shadow-[0_18px_42px_rgba(15,23,42,0.16)] z-50 flex flex-col overflow-hidden">
+            <div className="erp-header-wash px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div>
-                <div className="text-sm font-semibold text-slate-900 dark:text-white font-display">
+                <div className="text-sm font-bold text-slate-900 dark:text-white font-display">
                   Notification Centre
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -148,14 +148,14 @@ export const CentralNotificationBell: React.FC<CentralNotificationBellProps> = (
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white/80 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors"
                 aria-label="Close notifications"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 bg-slate-50 dark:bg-slate-950/60">
+            <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 bg-slate-50/80 dark:bg-slate-950/60">
               {(['ALL', 'CRITICAL', 'WARNING', 'INFO'] as const).map((level) => (
                 <button
                   key={level}
@@ -163,7 +163,7 @@ export const CentralNotificationBell: React.FC<CentralNotificationBellProps> = (
                   onClick={() => setFilter(level)}
                   className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     filter === level
-                      ? 'bg-slate-900 text-white dark:bg-blue-600'
+                      ? 'bg-blue-700 text-white shadow-xs dark:bg-blue-600'
                       : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                   }`}
                 >

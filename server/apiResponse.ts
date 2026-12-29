@@ -162,13 +162,18 @@ export function classifyServerError(err: unknown): ClassifiedApiError {
       message: 'Unsupported request content encoding.',
     };
   }
-  // Fatal env/config error
+  // Fatal env/config error — name only the affected variable(s), never secret values
   if (msg.includes('FATAL STARTUP CONFIG ERROR')) {
+    const affected: string[] = [];
+    if (/\bDATABASE_URL\b/.test(msg)) affected.push('DATABASE_URL');
+    if (/\bSESSION_SECRET\b/.test(msg)) affected.push('SESSION_SECRET');
+    if (/\bBACKUP_ENCRYPTION_KEY\b/.test(msg)) affected.push('BACKUP_ENCRYPTION_KEY');
+    const targetList =
+      affected.length > 0 ? affected.join(', ') : 'DATABASE_URL, SESSION_SECRET, and BACKUP_ENCRYPTION_KEY';
     return {
       status: 503,
       code: 'SERVER_CONFIG_ERROR',
-      message:
-        'Server configuration is incomplete. Ensure DATABASE_URL, SESSION_SECRET, and BACKUP_ENCRYPTION_KEY are configured in Vercel Environment Variables.',
+      message: `Server configuration is incomplete or invalid. Verify ${targetList} in Vercel Environment Variables (secrets must be at least 32 random characters; DATABASE_URL must be a valid Supabase PostgreSQL URI) and redeploy.`,
     };
   }
   if (msg.includes('FATAL KEY STORE ERROR')) {

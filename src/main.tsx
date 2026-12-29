@@ -34,4 +34,44 @@ if (typeof Node !== 'undefined' && Node.prototype) {
   };
 }
 
+// Ensure stale dev/preview service workers (e.g. old precached index-ByBP48ek.js bundles)
+// are unregistered automatically without disabling production PWA installability.
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  const isDevOrPreviewHost =
+    import.meta.env.DEV || window.location.hostname.startsWith('ais-dev-');
+  void navigator.serviceWorker
+    .getRegistrations()
+    .then(async (registrations) => {
+      let unregistered = false;
+      for (const reg of registrations) {
+        const scriptUrl =
+          reg.active?.scriptURL || reg.waiting?.scriptURL || reg.installing?.scriptURL || '';
+        if (isDevOrPreviewHost || /dev-sw\.js|vite-plugin-pwa/i.test(scriptUrl)) {
+          const ok = await reg.unregister();
+          if (ok) unregistered = true;
+        }
+      }
+      if (unregistered && 'caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((k) => /workbox|precache/i.test(k))
+            .map((k) => caches.delete(k))
+        );
+        const reloadKey = 'dharmendra_sw_cleanup_reloaded';
+        try {
+          if (!sessionStorage.getItem(reloadKey)) {
+            sessionStorage.setItem(reloadKey, '1');
+            window.location.reload();
+          }
+        } catch {
+          // Ignore storage restrictions in sandboxed iframes
+        }
+      }
+    })
+    .catch(() => {
+      // Non-fatal in restricted browser contexts
+    });
+}
+
 createRoot(document.getElementById('root')!).render(<App />);

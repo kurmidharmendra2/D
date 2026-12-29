@@ -137,18 +137,22 @@ export const MyRightsView: React.FC<MyRightsViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 font-display flex items-center gap-2">
-            <Settings className="w-4 h-4 text-[#0A6ED1]" />
-            Profile, Preferences &amp; Role-Scoped Settings
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Settings and controls rendered strictly according to your assigned role privileges ({activeUser?.roleTitle}).
-          </p>
+      <div className="erp-card erp-header-wash px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-blue-800 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <Settings className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 font-display">
+              Profile, Preferences &amp; Role-Scoped Settings
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Settings and controls rendered strictly according to your assigned role privileges ({activeUser?.roleTitle}).
+            </p>
+          </div>
         </div>
         <div className="text-right text-xs">
-          <div className="font-mono font-bold text-[#0A6ED1] dark:text-sky-400">
+          <div className="font-mono font-bold text-blue-700 dark:text-sky-400">
             {selfRights?.organisation_id ?? activeUser?.organisation_id}
           </div>
           <div className="text-slate-500">{selfRights?.roleTitle ?? activeUser?.roleTitle}</div>
@@ -158,7 +162,7 @@ export const MyRightsView: React.FC<MyRightsViewProps> = ({
       {/* Super-Super Admin Exclusive Governance Shortcuts */}
       {isSuperDev && (
         <div className="space-y-5">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="erp-card p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Server className="w-4 h-4 text-[#0A6ED1]" />
@@ -200,9 +204,9 @@ export const MyRightsView: React.FC<MyRightsViewProps> = ({
         {/* Left: Appearance, Identity Summary, Role Governance, Password & Registration Request */}
         <div className="lg:col-span-4 space-y-5">
           {/* Workspace Appearance (Available to Every User) */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+          <div className="erp-card p-5 space-y-3 text-xs">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              {darkMode ? <Moon className="w-4 h-4 text-sky-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
+              {darkMode ? <Moon className="w-4 h-4 text-sky-400" /> : <Sun className="w-4 h-4 text-blue-600" />}
               Workspace Preferences
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -212,13 +216,13 @@ export const MyRightsView: React.FC<MyRightsViewProps> = ({
               <button
                 type="button"
                 onClick={onToggleDark}
-                className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium text-slate-800 dark:text-slate-200"
+                className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-blue-50 hover:border-blue-300 dark:hover:bg-slate-800 flex items-center justify-between text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors"
               >
                 <span className="flex items-center gap-2">
                   {darkMode ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
                   Interface Theme
                 </span>
-                <span className="font-mono text-[11px] font-semibold text-[#0A6ED1] dark:text-sky-400">
+                <span className="font-mono text-[11px] font-semibold text-blue-700 dark:text-sky-400">
                   {darkMode ? 'Dark Mode' : 'Light Mode'}
                 </span>
               </button>
@@ -226,7 +230,7 @@ export const MyRightsView: React.FC<MyRightsViewProps> = ({
           </div>
 
           {/* Identity Summary (Self-Only) */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+          <div className="erp-card p-5 space-y-3 text-xs">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-emerald-600" />
               Identity Summary (Self-Only)

@@ -16,6 +16,8 @@ import type { ESignRecord } from '../config/esign.config.ts';
 import type { WorkflowPolicyRule } from '../config/enterpriseIntelligence.config.ts';
 import type { RootConfigVersion, RootControlConfig } from '../config/rootControl.config.ts';
 import type { VivaProeStoreState } from './vivaProe.ts';
+import type { EnterpriseEmailStoreState } from './enterpriseEmail.ts';
+import type { GlobalComplianceStoreState } from './globalCompliance.ts';
 
 export type { GranularAction, GranularPrivilegeOverrides, SuiteModuleKey };
 
@@ -2375,6 +2377,8 @@ export interface ErpDatabaseState {
   ppOrderCostings?: PpOrderCostingRecord[];
   ppDeviations?: PpDeviationRecord[];
   vivaProe?: VivaProeStoreState;
+  enterpriseEmail?: EnterpriseEmailStoreState;
+  globalCompliance?: GlobalComplianceStoreState;
   sdEnterpriseAreas?: SdEnterpriseArea[];
   sdPricingConditions?: SdPricingCondition[];
   sdInquiries?: SdInquiryRecord[];

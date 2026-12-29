@@ -16,7 +16,11 @@ import {
   PG_DRIVER_VERSION,
   PgDiagnosticError,
 } from './pgAdapter.ts';
-import { parseApiResponse } from '../src/utils/safeFetchJson.ts';
+import {
+  extractApiErrorMessage,
+  parseApiResponse,
+  toSafeErrorText,
+} from '../src/utils/safeFetchJson.ts';
 
 function readFileHashIfExists(filePath: string): string | null {
   if (!fs.existsSync(filePath)) return null;
@@ -290,6 +294,32 @@ async function main() {
   assert.equal(jsonErr.error, 'DB down');
   assert.equal(jsonErr.errorId, 'err-123');
   assert.equal(jsonErr.errorDetail?.errorId, 'err-123');
+
+  // Guard against React error #31: structured error object on HTTP 200 ok:true must still normalize to string
+  const okWithObjErr = await parseApiResponse(
+    new Response(
+      JSON.stringify({
+        ok: true,
+        success: true,
+        error: { code: 'PARTIAL_FAILURE', message: 'Partial sync warning', errorId: 'err-200' },
+      }),
+      {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }
+    )
+  );
+  assert.equal(typeof okWithObjErr.error, 'string');
+  assert.equal(okWithObjErr.error, 'Partial sync warning');
+  assert.equal(okWithObjErr.errorDetail?.errorId, 'err-200');
+  assert.equal(
+    toSafeErrorText({ code: 'SERVER_CONFIG_ERROR', message: 'Config incomplete', errorId: 'cfg-1' }),
+    'Config incomplete'
+  );
+  assert.equal(
+    extractApiErrorMessage({ code: 'SERVER_ERROR', message: 'Bare object error', errorId: 'bare-1' }),
+    'Bare object error'
+  );
 
   const malformedJson = await parseApiResponse(
     new Response('{not-valid-json', {

@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { toSafeErrorText } from '../utils/safeFetchJson';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -56,7 +57,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   render() {
     if (this.state.hasError) {
-      let parsedError: { error?: string; operationType?: string; path?: string } | null = null;
+      let parsedError: { error?: unknown; operationType?: string; path?: string } | null = null;
       try {
         parsedError = JSON.parse(this.state.errorMessage);
       } catch {
@@ -64,7 +65,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       }
 
       const detail = parsedError?.error
-        ? `${parsedError.error} (${parsedError.operationType ?? 'operation'} on ${parsedError.path ?? 'collection'})`
+        ? `${toSafeErrorText(parsedError.error, this.state.errorMessage)} (${parsedError.operationType ?? 'operation'} on ${parsedError.path ?? 'collection'})`
         : this.state.errorMessage;
 
       const isDomSyncError = /removeChild|insertBefore|NotFoundError/i.test(detail);

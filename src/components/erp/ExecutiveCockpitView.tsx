@@ -37,6 +37,8 @@ import {
   EnterpriseCapabilitiesPanel,
   type CockpitCapabilityTab,
 } from './EnterpriseCapabilitiesPanel';
+import { ErpWorkflowTimeline } from '../ui/ErpDesignSystem';
+import { ExecutiveAnalyticsDeck } from './ExecutiveAnalyticsDeck';
 
 interface ExecutiveCockpitViewProps {
   initialTab?: 'dashboard' | 'e2e';
@@ -520,7 +522,7 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Premium Personalized Welcome Banner */}
-      <div className="rounded-xl bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 text-white border border-slate-800 p-5 sm:p-6 shadow-sm">
+      <div className="erp-hero-gradient rounded-2xl text-white border border-blue-900/40 p-5 sm:p-6 shadow-[0_10px_28px_rgba(11,31,59,0.22)]">
         <div className="flex flex-col 2xl:flex-row 2xl:items-center 2xl:justify-between gap-5">
           <div className="space-y-1.5 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-xs text-sky-300/90">
@@ -642,8 +644,8 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
             </div>
           </div>
 
-          {/* KPI Strip (Single-Elevation, Tabular Numerals) */}
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+          {/* KPI Strip (Elevated Corporate Cards, Tabular Numerals) */}
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
             {kpiCards.map((card) => {
               const Icon = card.icon;
               return (
@@ -651,13 +653,15 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
                   key={card.id}
                   type="button"
                   onClick={() => onNavigateModule(card.module)}
-                  className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-600 dark:hover:border-sky-500 rounded-xl p-4 transition-colors"
+                  className="erp-card-interactive text-left p-4 flex flex-col justify-between"
                 >
-                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    <span className="truncate">{card.label}</span>
-                    <Icon className={`w-4 h-4 shrink-0 ${card.tone}`} />
+                  <div className="flex items-start justify-between gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <span className="leading-tight">{card.label}</span>
+                    <span className="w-7 h-7 rounded-md bg-blue-50 dark:bg-blue-950/60 flex items-center justify-center shrink-0">
+                      <Icon className={`w-3.5 h-3.5 ${card.tone}`} />
+                    </span>
                   </div>
-                  <div className={`text-lg font-bold mt-2 tabular-nums font-mono ${card.tone}`}>
+                  <div className={`text-xl font-bold mt-2.5 tabular-nums font-mono tracking-tight ${card.tone}`}>
                     {card.value}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
@@ -668,10 +672,75 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
             })}
           </div>
 
+          {/* Executive Operational Intelligence Deck (Live Gauges, Risk Heatmap, Alerts & Trends) */}
+          <ExecutiveAnalyticsDeck
+            qcLots={qcLots}
+            stockBatches={stockBatches}
+            deviations={deviations}
+            capas={capas}
+            calibrationRecords={calibrationRecords}
+            sops={sops}
+            bmrs={bmrs}
+            productionOrders={productionOrders}
+            overdueTrainingCount={overdueTrainingCount}
+            isPharmaOrChem={isPharmaOrChem}
+            onNavigateModule={onNavigateModule}
+          />
+
+          {/* Real-Data Cross-Module Workflow Pipeline Timeline */}
+          <ErpWorkflowTimeline
+            title="Live Enterprise Transaction Pipeline"
+            subtitle="Actual record counts across connected procurement, warehouse, quality, production, and sales modules"
+            steps={[
+              {
+                id: 'pr',
+                label: 'Requisitions',
+                count: purchaseRequisitions.length,
+                sublabel: 'SAP MM PRs',
+                onClick: () => onNavigateModule('mm'),
+              },
+              {
+                id: 'po',
+                label: 'Purchase Orders',
+                count: purchaseOrders.length,
+                sublabel: `${pendingPoCount} pending`,
+                onClick: () => onNavigateModule('mm'),
+              },
+              {
+                id: 'grn',
+                label: 'Goods Receipts',
+                count: grns.length,
+                sublabel: 'Warehouse WM',
+                onClick: () => onNavigateModule('wm'),
+              },
+              {
+                id: 'qc',
+                label: 'QC Inspections',
+                count: qcLots.length,
+                sublabel: `${qcHoldCount} on hold`,
+                onClick: () => onNavigateModule('qm'),
+              },
+              {
+                id: 'pp',
+                label: 'Production',
+                count: productionOrders.length,
+                sublabel: `${bmrs.length} BMR/BPR`,
+                onClick: () => onNavigateModule('pp'),
+              },
+              {
+                id: 'sd',
+                label: 'Sales Orders',
+                count: salesOrders.length,
+                sublabel: `${arInvoices.length} AR invoices`,
+                onClick: () => onNavigateModule('sd'),
+              },
+            ]}
+          />
+
           {/* Centralized Universal Approval Inbox + Single-Source Material 360 Trace */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             {/* Universal Workflow & Approval Inbox */}
-            <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col">
+            <div className="xl:col-span-7 erp-card overflow-hidden flex flex-col">
               <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-white font-display">
@@ -747,7 +816,7 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
             </div>
 
             {/* Single-Source Material 360 Explorer */}
-            <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col gap-3">
+            <div className="xl:col-span-5 erp-card p-5 flex flex-col gap-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-white font-display flex items-center gap-2">
@@ -858,7 +927,7 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
           {/* Interactive Analytics Charts */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {/* Department-wise Expenses (Actual vs Budget) */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="erp-intel-card p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100 font-display">
@@ -915,7 +984,7 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
             </div>
 
             {/* Production Yield % or Inventory Valuation SVG Chart */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between">
+            <div className="erp-intel-card p-5 flex flex-col justify-between">
               <div>
                 <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100 font-display">
                   {yieldSeries.length > 0
@@ -1035,7 +1104,7 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
             </div>
 
             {/* Inventory Aging */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="erp-intel-card p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100 font-display">

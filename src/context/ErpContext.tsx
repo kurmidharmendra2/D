@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { buildPrivilegesForRole } from '../data/erpConstants';
 import { setDemoWatermarkActive } from '../utils/erpPdfExcel';
-import { parseApiResponse } from '../utils/safeFetchJson';
+import { parseApiResponse, toSafeErrorText } from '../utils/safeFetchJson';
 import {
   hasRbacPermission,
   mapModuleKeyToRbacId,
@@ -1579,7 +1579,7 @@ async function apiJson<T>(url: string, options: RequestInit & { token?: string |
   const res = await fetch(url, { ...options, headers, credentials: 'include' });
   const json = await parseApiResponse<T>(res);
   if (!res.ok || json.ok === false || json.success === false) {
-    throw new Error(json.error || `Request failed (HTTP ${res.status}).`);
+    throw new Error(toSafeErrorText(json, `Request failed (HTTP ${res.status}).`));
   }
   return json as T;
 }
@@ -1606,8 +1606,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isBusy, setIsBusy] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  const notify = useCallback((message: string, tone: 'success' | 'error' | 'info' = 'info') => {
-    setToast({ id: Date.now(), message, tone });
+  const notify = useCallback((message: unknown, tone: 'success' | 'error' | 'info' = 'info') => {
+    setToast({ id: Date.now(), message: toSafeErrorText(message, 'Operation completed.'), tone });
   }, []);
 
   const clearToast = useCallback(() => setToast(null), []);
@@ -1957,7 +1957,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
       if (!res.ok || !json.ok || !json.token || !json.user) {
-        const msg = json.error || 'Invalid credentials.';
+        const msg = toSafeErrorText(json, 'Invalid credentials.');
         notify(msg, 'error');
         return {
           ok: false,

@@ -16,6 +16,42 @@ export interface ParsedApiPayload {
 }
 
 /**
+ * Coerces any error value (string, Error, or structured { code, message, errorId } object)
+ * into a guaranteed safe display string so React can never crash with Error #31.
+ */
+export function toSafeErrorText(
+  value: unknown,
+  fallback = 'Request failed. Please retry.'
+): string {
+  if (typeof value === 'string') {
+    return value.trim() ? value : fallback;
+  }
+  if (value instanceof Error) {
+    return value.message && value.message.trim() ? value.message : fallback;
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error;
+    if (rec.error && typeof rec.error === 'object' && !Array.isArray(rec.error)) {
+      const errRec = rec.error as Record<string, unknown>;
+      if (typeof errRec.message === 'string' && errRec.message.trim()) {
+        return errRec.message;
+      }
+      if (typeof errRec.code === 'string' && errRec.code.trim()) {
+        return `${errRec.code}: ${fallback}`;
+      }
+    }
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      return rec.message;
+    }
+    if (typeof rec.code === 'string' && rec.code.trim()) {
+      return `${rec.code}: ${fallback}`;
+    }
+  }
+  return fallback;
+}
+
+/**
  * Extracts a safe display string from either a string error or nested { code, message, errorId } object.
  */
 export function extractApiErrorMessage(
@@ -27,12 +63,17 @@ export function extractApiErrorMessage(
   const err = rec.error;
   if (typeof err === 'string' && err.trim()) return err;
   if (err && typeof err === 'object' && !Array.isArray(err)) {
-    const errRec = err as Record<string, unknown>;
-    if (typeof errRec.message === 'string' && errRec.message.trim()) {
-      return errRec.message;
-    }
+    return toSafeErrorText(err, fallback);
   }
   if (typeof rec.message === 'string' && rec.message.trim() && rec.success === false) {
+    return rec.message;
+  }
+  if (
+    typeof rec.message === 'string' &&
+    rec.message.trim() &&
+    typeof rec.code === 'string' &&
+    rec.code.trim()
+  ) {
     return rec.message;
   }
   return fallback;
@@ -111,11 +152,29 @@ export async function parseApiResponse<T = ParsedApiPayload>(
             errorDetail: { code, message, ...(errorId ? { errorId } : {}) },
           } as T & ParsedApiPayload;
         }
-        return {
+        const normalizedSuccess: Record<string, unknown> = {
           ...parsed,
           ok: typeof parsed.ok === 'boolean' ? parsed.ok : true,
           success: typeof parsed.success === 'boolean' ? parsed.success : true,
-        } as T & ParsedApiPayload;
+        };
+        if (parsed.error && typeof parsed.error === 'object' && !Array.isArray(parsed.error)) {
+          const errObj = parsed.error as Record<string, unknown>;
+          const code =
+            (typeof errObj.code === 'string' && errObj.code.trim()) ||
+            (typeof parsed.code === 'string' && parsed.code.trim()) ||
+            'API_ERROR';
+          const message = toSafeErrorText(errObj, `Request failed (HTTP ${status}).`);
+          const errorId =
+            (typeof errObj.errorId === 'string' && errObj.errorId.trim()) ||
+            (typeof parsed.errorId === 'string' && parsed.errorId.trim()) ||
+            undefined;
+          normalizedSuccess.error = message;
+          normalizedSuccess.errorDetail = { code, message, ...(errorId ? { errorId } : {}) };
+          if (errorId && !normalizedSuccess.errorId) {
+            normalizedSuccess.errorId = errorId;
+          }
+        }
+        return normalizedSuccess as T & ParsedApiPayload;
       }
       if (Array.isArray(parsed)) {
         return { ok: res.ok, success: res.ok, data: parsed } as unknown as T & ParsedApiPayload;
