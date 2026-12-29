@@ -671,7 +671,7 @@ interface ErpContextValue {
     language?: string;
   }) => Promise<{ ok: boolean; audioBase64?: string; mimeType?: string; error?: string }>;
   changePassword: (newPassword: string) => Promise<boolean>;
-  loginAsGuestDemo: (industryKey?: DemoIndustryKey) => Promise<void>;
+  loginAsGuestDemo: (accessCode: string, industryKey?: DemoIndustryKey) => Promise<{ ok: boolean; error?: string }>;
   switchGuestRole: (role: GuestSandboxRole) => Promise<void>;
   switchGuestIndustry: (industryKey: DemoIndustryKey) => Promise<void>;
   resetGuestSandbox: () => Promise<void>;
@@ -2152,7 +2152,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const loginAsGuestDemo = async (industryKey: DemoIndustryKey = 'PHARMA') => {
+  const loginAsGuestDemo = async (
+    accessCode: string,
+    industryKey: DemoIndustryKey = 'PHARMA'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const cleanCode = accessCode.trim().toUpperCase();
+    if (!cleanCode) {
+      const msg = 'Enter the Guest Demo access code approved by Super-Super Admin.';
+      notify(msg, 'error');
+      return { ok: false, error: msg };
+    }
     try {
       setIsBusy(true);
       const res = await apiJson<{
@@ -2165,7 +2174,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         data?: ScopedWorkspaceData;
       }>('/api/auth/guest', {
         method: 'POST',
-        body: JSON.stringify({ role: 'OFFICER', industryKey }),
+        body: JSON.stringify({ role: 'OFFICER', industryKey, accessCode: cleanCode }),
       });
       const orgId = res.activeOrgId || res.user.organisation_id || 'ORG-DEMO';
       setAuthToken(res.token);
@@ -2177,9 +2186,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setWorkspace({ ...EMPTY_WORKSPACE, ...res.data, passwordResetTickets: [] });
       }
       await loadWorkspaceAndRights(res.token, res.user, orgId);
-      notify(`Entered Interactive Guest Sandbox (${orgId}) as Officer (Maker). Switch Industry or Role anytime.`, 'info');
+      notify(`Entered Approved Guest Demo (${orgId}) as Officer (Maker).`, 'info');
+      return { ok: true };
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to start guest session.', 'error');
+      const msg = err instanceof Error ? err.message : 'Guest Demo access requires Super-Super Admin approval.';
+      notify(msg, 'error');
+      return { ok: false, error: msg };
     } finally {
       setIsBusy(false);
     }

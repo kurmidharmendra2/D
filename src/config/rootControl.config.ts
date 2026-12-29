@@ -16,7 +16,8 @@ export type RootControlSectionId =
   | 'security_centre'
   | 'backup_recovery'
   | 'system_health'
-  | 'audit_history';
+  | 'audit_history'
+  | 'guest_demo_approvals';
 
 export const ROOT_CONTROL_SECTIONS: Array<{
   id: RootControlSectionId;
@@ -42,6 +43,7 @@ export const ROOT_CONTROL_SECTIONS: Array<{
   { id: 'backup_recovery', index: 14, label: 'Backup & Recovery', shortLabel: 'Backups', description: 'Create verified configuration backups & restore snapshots safely.', requiresReauth: true },
   { id: 'system_health', index: 15, label: 'System Health', shortLabel: 'Health', description: 'Live diagnostics, data integrity checks & atomic store status.' },
   { id: 'audit_history', index: 16, label: 'Audit & Change History', shortLabel: 'Change History', description: 'Versioned config snapshots, before/after JSON diff & one-click rollback.', requiresReauth: true },
+  { id: 'guest_demo_approvals', index: 17, label: 'Guest Demo Approvals', shortLabel: 'Guest Demo', description: 'Review visitor applications and issue, reject, or revoke approved Guest Demo access codes.' },
 ];
 
 export interface AdminHierarchyTier {

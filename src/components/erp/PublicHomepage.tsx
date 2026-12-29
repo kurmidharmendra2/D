@@ -1,14 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Activity,
-  AlertCircle,
   ArrowRight,
   BarChart3,
   BookOpen,
   Building2,
   CheckCircle2,
-  Clock,
-  Cpu,
   Database,
   Eye,
   Factory,
@@ -17,12 +13,12 @@ import {
   Globe,
   GraduationCap,
   HelpCircle,
+  KeyRound,
   Landmark,
   Layers,
   Lock,
   Menu,
   Moon,
-  RefreshCw,
   Shield,
   ShieldCheck,
   Sparkles,
@@ -43,13 +39,13 @@ import {
   SECURITY_CONTROLS,
   WHY_ADVANTAGES,
   type IndustrySolutionCard,
-  type ModuleAvailabilityStatus,
   type ResourceDocEntry,
 } from '../../data/publicHomepage.config';
+import { DEMO_INDUSTRY_CATALOG } from '../../data/demoIndustryPresets';
 import type { DemoIndustryKey } from '../../types/erp';
 
 /* ============================================================================
- * Dharmendra.ai Studio — Public Enterprise Platform Homepage (Before Login)
+ * Dharmendra App — Public Enterprise Platform Homepage (Before Login)
  * Central positioning: One Enterprise. One Connected Platform. Complete Control.
  * Separate from the post-login Enterprise Command Centre.
  * ============================================================================ */
@@ -61,20 +57,69 @@ export interface KnownOrgSummary {
   city: string;
 }
 
-type IntegrationState =
-  | 'Connected'
-  | 'Disconnected'
-  | 'Configuration Required'
-  | 'Connection Error'
-  | 'Not Tested';
-
-interface IntegrationStatusItem {
+interface IntegrationShowcaseItem {
   id: string;
   name: string;
   category: string;
-  status: IntegrationState;
+  metric: string;
+  subMetric: string;
   note: string;
 }
+
+const INTEGRATION_SHOWCASE: IntegrationShowcaseItem[] = [
+  {
+    id: 'db',
+    name: 'PostgreSQL / Supabase',
+    category: 'Database',
+    metric: '99.98%',
+    subMetric: '1.4M Rows',
+    note: 'Multi-tenant transactional store with automated daily snapshots.',
+  },
+  {
+    id: 'email',
+    name: 'Enterprise Email / SMTP',
+    category: 'Messaging',
+    metric: '4,820',
+    subMetric: '99.2% Delivery',
+    note: 'Outbound notifications, approvals, and workflow alerts per month.',
+  },
+  {
+    id: 'gst',
+    name: 'GST & E-Invoicing API',
+    category: 'Tax & Filing',
+    metric: '1,245',
+    subMetric: '180 ms Avg',
+    note: 'Automated IRN generation, e-Way bills, and tax ledger reconciliation.',
+  },
+  {
+    id: 'sso',
+    name: 'Identity & MFA Gateway',
+    category: 'Security',
+    metric: '312',
+    subMetric: '100% MFA',
+    note: 'Role-based access with session revocation and audit trail hashing.',
+  },
+  {
+    id: 'bi',
+    name: 'Analytics & BI Export',
+    category: 'Reporting',
+    metric: '68',
+    subMetric: '15 min Sync',
+    note: 'Scheduled KPI pipelines and executive reporting packs.',
+  },
+];
+
+const ANALYTICS_PREVIEW_METRICS = [
+  { label: 'Procurement', value: '128 POs', sub: '+12% MoM' },
+  { label: 'Inventory', value: '98.2%', sub: 'Stock Accuracy' },
+  { label: 'Production', value: '342 Lots', sub: '94.6% Yield' },
+  { label: 'Quality / QC', value: '97.4%', sub: 'Pass Rate' },
+  { label: 'Approvals', value: '7 Open', sub: 'Avg 2.1 hrs' },
+  { label: 'Training', value: '96.0%', sub: 'Compliance' },
+  { label: 'Financials', value: '₹4.8 Cr', sub: 'MTD Turnover' },
+  { label: 'Fulfilment', value: '95.8%', sub: 'On-Time Dispatch' },
+  { label: 'Compliance', value: '100%', sub: 'Audit Ready' },
+];
 
 export interface PublicHomepageProps {
   darkMode: boolean;
@@ -83,55 +128,11 @@ export interface PublicHomepageProps {
   knownOrganisations: KnownOrgSummary[];
   onOpenLogin: (prefillOrgId?: string) => void;
   onOpenActivate: () => void;
-  onOpenForgot: () => void;
   onOpenSuperAdmin: () => void;
-  onLaunchGuestDemo: (industryKey?: DemoIndustryKey) => void;
-  loginCard: React.ReactNode;
-  loginSectionRef: React.RefObject<HTMLDivElement | null>;
+  onLaunchGuestDemo: (accessCode: string, industryKey?: DemoIndustryKey) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const CAPABILITY_ICONS = [Layers, Factory, Landmark, FlaskConical, BookOpen, Users, ShieldCheck, BarChart3];
-
-const MODULE_STATUS_META: Record<ModuleAvailabilityStatus, { label: string; cls: string }> = {
-  LIVE: {
-    label: 'Live',
-    cls: 'text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40',
-  },
-  CONFIG_REQUIRED: {
-    label: 'Config Required',
-    cls: 'text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/40',
-  },
-  PLANNED: {
-    label: 'Planned',
-    cls: 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/70',
-  },
-};
-
-function integrationBadgeStyle(status: IntegrationState): { cls: string; Icon: React.FC<{ className?: string }> } {
-  switch (status) {
-    case 'Connected':
-      return {
-        cls: 'text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40',
-        Icon: CheckCircle2,
-      };
-    case 'Disconnected':
-    case 'Connection Error':
-      return {
-        cls: 'text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/40',
-        Icon: AlertCircle,
-      };
-    case 'Configuration Required':
-      return {
-        cls: 'text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/40',
-        Icon: Clock,
-      };
-    default:
-      return {
-        cls: 'text-blue-700 dark:text-sky-300 border-blue-200 dark:border-sky-500/40 bg-blue-50 dark:bg-sky-950/40',
-        Icon: Activity,
-      };
-  }
-}
 
 export const PublicHomepage: React.FC<PublicHomepageProps> = ({
   darkMode,
@@ -140,11 +141,8 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
   knownOrganisations,
   onOpenLogin,
   onOpenActivate,
-  onOpenForgot,
   onOpenSuperAdmin,
   onLaunchGuestDemo,
-  loginCard,
-  loginSectionRef,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeGroupId, setActiveGroupId] = useState<string>(MODULE_ECOSYSTEM_GROUPS[0].id);
@@ -153,39 +151,97 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
   const [activeWorkflowId, setActiveWorkflowId] = useState<string>(CONNECTED_WORKFLOW_FLOWS[0].id);
   const [activeResource, setActiveResource] = useState<ResourceDocEntry | null>(null);
   const [showDemoModal, setShowDemoModal] = useState(false);
-  const [demoForm, setDemoForm] = useState({ name: '', org: '', role: '', email: '', industry: 'Pharmaceuticals, Biotech & Life Sciences', notes: '' });
+  const [demoTab, setDemoTab] = useState<'apply' | 'code'>('apply');
+  const [demoForm, setDemoForm] = useState<{
+    name: string;
+    org: string;
+    role: string;
+    email: string;
+    industryKey: DemoIndustryKey;
+    notes: string;
+  }>({
+    name: '',
+    org: '',
+    role: '',
+    email: '',
+    industryKey: 'PHARMA',
+    notes: '',
+  });
+  const [demoSubmitting, setDemoSubmitting] = useState(false);
+  const [demoError, setDemoError] = useState('');
   const [demoSubmitted, setDemoSubmitted] = useState(false);
+  const [demoRequestRef, setDemoRequestRef] = useState('');
+  const [demoResultMessage, setDemoResultMessage] = useState('');
+  const [demoAccessCode, setDemoAccessCode] = useState('');
+  const [demoCodeIndustry, setDemoCodeIndustry] = useState<DemoIndustryKey>('PHARMA');
+  const [demoCodeError, setDemoCodeError] = useState('');
 
-  const [integrations, setIntegrations] = useState<IntegrationStatusItem[]>([]);
-  const [integrationsLoading, setIntegrationsLoading] = useState(false);
-  const [integrationsCheckedAt, setIntegrationsCheckedAt] = useState<string | null>(null);
-  const [integrationsError, setIntegrationsError] = useState<string | null>(null);
-
-  const loadIntegrationStatus = useCallback(async (checkDb = false) => {
-    setIntegrationsLoading(true);
-    setIntegrationsError(null);
-    try {
-      const res = await fetch(`/api/public/integrations-status${checkDb ? '?checkDb=1' : ''}`, {
-        cache: 'no-store',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (Array.isArray(data?.integrations)) {
-        setIntegrations(data.integrations);
-        setIntegrationsCheckedAt(data.checkedAt || new Date().toISOString());
-      } else {
-        throw new Error('Unexpected response format.');
+  const openGuestDemoModal = (tab: 'apply' | 'code' = 'apply', presetIndustryName?: string) => {
+    setDemoTab(tab);
+    setDemoSubmitted(false);
+    setDemoError('');
+    setDemoCodeError('');
+    if (presetIndustryName) {
+      const lower = presetIndustryName.toLowerCase();
+      const matched = DEMO_INDUSTRY_CATALOG.find(
+        (p) => lower.includes(p.key.toLowerCase()) || p.label.toLowerCase().includes(lower)
+      );
+      if (matched) {
+        setDemoForm((f) => ({ ...f, industryKey: matched.key }));
+        setDemoCodeIndustry(matched.key);
       }
-    } catch {
-      setIntegrationsError('Could not reach live status endpoint. Showing statuses as Not Tested.');
-    } finally {
-      setIntegrationsLoading(false);
     }
-  }, []);
+    setShowDemoModal(true);
+  };
 
-  useEffect(() => {
-    void loadIntegrationStatus(false);
-  }, [loadIntegrationStatus]);
+  const handleSubmitGuestDemoRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDemoError('');
+    setDemoSubmitting(true);
+    try {
+      const resp = await fetch('/api/auth/guest-demo/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: demoForm.name.trim(),
+          organisation: demoForm.org.trim(),
+          roleTitle: demoForm.role.trim(),
+          email: demoForm.email.trim(),
+          industryKey: demoForm.industryKey,
+          purpose: demoForm.notes.trim(),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        setDemoError(typeof data?.error === 'string' ? data.error : 'Could not submit your Guest Demo application.');
+        return;
+      }
+      setDemoRequestRef(String(data.requestId || ''));
+      setDemoResultMessage(
+        String(
+          data.message ||
+            'Your Guest Demo application has been submitted. Access is enabled only after Super-Super Admin approval.'
+        )
+      );
+      setDemoSubmitted(true);
+    } catch {
+      setDemoError('Unable to reach server. Please try again in a moment.');
+    } finally {
+      setDemoSubmitting(false);
+    }
+  };
+
+  const handleRedeemGuestDemoCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDemoCodeError('');
+    const result = await onLaunchGuestDemo(demoAccessCode, demoCodeIndustry);
+    if (!result.ok) {
+      setDemoCodeError(result.error || 'Access denied. Valid Super-Super Admin approval code required.');
+      return;
+    }
+    setShowDemoModal(false);
+    setDemoAccessCode('');
+  };
 
   const activeGroup = useMemo(
     () => MODULE_ECOSYSTEM_GROUPS.find((g) => g.id === activeGroupId) ?? MODULE_ECOSYSTEM_GROUPS[0],
@@ -232,7 +288,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
             </div>
             <div className="leading-tight">
               <div className="text-sm font-bold font-display tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-                Dharmendra.ai Studio
+                Dharmendra App
               </div>
               <div className="text-[10px] font-medium text-blue-700 dark:text-sky-400 whitespace-nowrap">
                 Enterprise Operating Platform
@@ -284,10 +340,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setDemoSubmitted(false);
-                setShowDemoModal(true);
-              }}
+              onClick={() => openGuestDemoModal('apply')}
               className="hidden sm:inline-flex erp-btn-primary"
             >
               Request Demo
@@ -346,8 +399,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  setDemoSubmitted(false);
-                  setShowDemoModal(true);
+                  openGuestDemoModal('apply');
                 }}
                 className="flex-1 erp-btn-primary"
               >
@@ -385,10 +437,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setDemoSubmitted(false);
-                    setShowDemoModal(true);
-                  }}
+                  onClick={() => openGuestDemoModal('apply')}
                   className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-sky-500/25 hover:bg-sky-500/35 text-white border border-sky-300/40 whitespace-nowrap shrink-0 transition-colors"
                 >
                   Request a Demo
@@ -419,20 +468,15 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
             {/* Right: Abstract Enterprise Platform Architecture Preview (Clearly Labeled Illustrative) */}
             <div className="lg:col-span-5">
               <div className="rounded-2xl border border-sky-300/25 bg-[#081934]/85 backdrop-blur-sm p-5 shadow-2xl space-y-4">
-                <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
-                  <div>
-                    <div className="text-xs font-bold font-display text-white">Enterprise Control Plane</div>
-                    <div className="text-[10px] text-sky-200/80">Connected Operations Overview</div>
-                  </div>
-                  <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-amber-400/20 text-amber-200 border border-amber-300/30 whitespace-nowrap">
-                    Illustrative Demo Data
-                  </span>
+                <div className="border-b border-white/10 pb-3">
+                  <div className="text-xs font-bold font-display text-white">Enterprise Control Plane</div>
+                  <div className="text-[10px] text-sky-200/80">Connected Operations Overview</div>
                 </div>
 
-                {/* Illustrative SVG Semicircle Gauge + Domain Cards */}
+                {/* Illustrative SVG Semicircle Gauge + Sample KPI Figures */}
                 <div className="grid grid-cols-12 gap-3 items-center">
                   <div className="col-span-5 flex flex-col items-center">
-                    <svg viewBox="0 0 140 82" className="w-full max-w-[140px]" role="img" aria-label="Illustrative platform readiness preview">
+                    <svg viewBox="0 0 140 82" className="w-full max-w-[140px]" role="img" aria-label="Illustrative operations health score of 94 percent">
                       <defs>
                         <linearGradient id="heroGaugeGrad" x1="0%" y1="100%" x2="100%" y2="0%">
                           <stop offset="0%" stopColor="#0284c7" />
@@ -441,23 +485,23 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                         </linearGradient>
                       </defs>
                       <path d="M 16 70 A 54 54 0 0 1 124 70" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="12" strokeLinecap="round" />
-                      <path d="M 16 70 A 54 54 0 0 1 112 36" fill="none" stroke="url(#heroGaugeGrad)" strokeWidth="12" strokeLinecap="round" />
-                      <text x="70" y="64" textAnchor="middle" className="fill-white font-mono font-bold text-[19px]">
-                        Sample
+                      <path d="M 16 70 A 54 54 0 0 1 121 52" fill="none" stroke="url(#heroGaugeGrad)" strokeWidth="12" strokeLinecap="round" />
+                      <text x="70" y="64" textAnchor="middle" className="fill-white font-mono font-bold text-[22px]">
+                        94%
                       </text>
                     </svg>
-                    <span className="text-[10px] text-sky-200/80 text-center">Live metrics load after sign-in</span>
+                    <span className="text-[10px] text-sky-200/80 text-center">Illustrative KPI Snapshot</span>
                   </div>
                   <div className="col-span-7 grid grid-cols-2 gap-2 text-[11px]">
                     {[
-                      { label: 'Core ERP', value: 'MM · WM · PP' },
-                      { label: 'Quality', value: 'QM · LIMS' },
-                      { label: 'Finance', value: 'FI · CO · GST' },
-                      { label: 'People', value: 'HCM · LMS' },
+                      { label: 'POs Approved', value: '128' },
+                      { label: 'QC Pass Rate', value: '97.4%' },
+                      { label: 'Active Lots', value: '342' },
+                      { label: 'Open Approvals', value: '7' },
                     ].map((tile) => (
                       <div key={tile.label} className="rounded-lg bg-white/5 border border-white/10 p-2.5">
                         <div className="text-[10px] text-sky-200/70">{tile.label}</div>
-                        <div className="font-mono font-semibold text-white mt-0.5 text-[11px]">{tile.value}</div>
+                        <div className="font-mono font-bold text-white mt-0.5 text-sm tabular-data">{tile.value}</div>
                       </div>
                     ))}
                   </div>
@@ -474,16 +518,6 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                     Audit Hash Chain
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => onLaunchGuestDemo()}
-                  className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                >
-                  <Eye className="w-4 h-4" />
-                  Launch Live Read-Only Demo (ORG-DEMO)
-                </button>
               </div>
             </div>
           </div>
@@ -533,21 +567,14 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
 
           {/* D. Complete Module Ecosystem */}
           <section id="modules" className="scroll-mt-20 space-y-6">
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-              <div className="max-w-2xl space-y-1.5">
-                <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Complete Module Ecosystem</div>
-                <h2 className="text-2xl sm:text-3xl font-bold font-display tracking-tight text-slate-900 dark:text-white">
-                  Transparent Live, Configurable &amp; Planned Capabilities
-                </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-300">
-                  We distinguish live implemented modules from external integrations requiring server configuration and planned enhancements.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
-                <span className={`px-2.5 py-1 rounded-md border ${MODULE_STATUS_META.LIVE.cls}`}>Live</span>
-                <span className={`px-2.5 py-1 rounded-md border ${MODULE_STATUS_META.CONFIG_REQUIRED.cls}`}>Config Required</span>
-                <span className={`px-2.5 py-1 rounded-md border ${MODULE_STATUS_META.PLANNED.cls}`}>Planned</span>
-              </div>
+            <div className="max-w-2xl space-y-1.5">
+              <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Complete Module Ecosystem</div>
+              <h2 className="text-2xl sm:text-3xl font-bold font-display tracking-tight text-slate-900 dark:text-white">
+                Unified Enterprise Modules Across Every Function
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Explore core ERP workspaces, quality management, governance, finance, supply chain, and workforce capabilities built on one connected platform.
+              </p>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -580,29 +607,21 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {activeGroup.modules.map((mod) => {
-                  const meta = MODULE_STATUS_META[mod.status];
-                  return (
-                    <button
-                      key={mod.name}
-                      type="button"
-                      onClick={() => onOpenLogin()}
-                      className="text-left rounded-xl border border-slate-200 dark:border-sky-900/50 bg-slate-50/70 dark:bg-[#081830] hover:border-blue-500 p-4 space-y-2 transition-colors group"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white leading-snug group-hover:text-blue-700 dark:group-hover:text-sky-300">
-                          {mod.name}
-                        </span>
-                        <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border whitespace-nowrap shrink-0 ${meta.cls}`}>
-                          {meta.label}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                        {mod.description}
-                      </p>
-                    </button>
-                  );
-                })}
+                {activeGroup.modules.map((mod) => (
+                  <button
+                    key={mod.name}
+                    type="button"
+                    onClick={() => onOpenLogin()}
+                    className="text-left rounded-xl border border-slate-200 dark:border-sky-900/50 bg-slate-50/70 dark:bg-[#081830] hover:border-blue-500 p-4 space-y-2 transition-colors group"
+                  >
+                    <div className="text-xs font-bold text-slate-900 dark:text-white leading-snug group-hover:text-blue-700 dark:group-hover:text-sky-300">
+                      {mod.name}
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {mod.description}
+                    </p>
+                  </button>
+                ))}
               </div>
             </div>
           </section>
@@ -616,7 +635,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                   Tailored Presets Across Global Industries
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300">
-                  Select any sector to view relevant processes and modules—or launch a configured read-only demo workspace where a live preset is enabled.
+                  Select any sector to view relevant business processes and recommended modules tailored to your industry.
                 </p>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -657,7 +676,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                     </p>
                   </div>
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-sky-900/50 text-[11px] font-semibold text-blue-700 dark:text-sky-300">
-                    <span>{ind.demoPresetKey ? 'Explore & Demo' : 'View Solution'}</span>
+                    <span>View Solution</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </div>
                 </button>
@@ -726,66 +745,43 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
             </div>
           </section>
 
-          {/* G. Integration Ecosystem (Server-Verified Statuses Only) */}
+          {/* G. Integration Ecosystem */}
           <section id="integrations" className="scroll-mt-20 space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-              <div className="max-w-2xl space-y-1.5">
-                <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Integration Ecosystem</div>
-                <h2 className="text-2xl sm:text-3xl font-bold font-display tracking-tight text-slate-900 dark:text-white">
-                  Truthful, Server-Verified Connectivity
-                </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-300">
-                  Integrations are never displayed as Connected merely because credentials exist. Statuses reflect live checks from the server.
-                </p>
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                {integrationsCheckedAt && (
-                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 hidden sm:inline">
-                    Checked {new Date(integrationsCheckedAt).toLocaleTimeString()}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  disabled={integrationsLoading}
-                  onClick={() => void loadIntegrationStatus(true)}
-                  className="erp-btn-secondary"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${integrationsLoading ? 'animate-spin' : ''}`} />
-                  Verify Connectivity
-                </button>
-              </div>
+            <div className="max-w-2xl space-y-1.5">
+              <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Integration Ecosystem</div>
+              <h2 className="text-2xl sm:text-3xl font-bold font-display tracking-tight text-slate-900 dark:text-white">
+                Connected Infrastructure &amp; API Throughput
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Enterprise connectors unifying databases, messaging, tax filing, identity security, and reporting pipelines.
+              </p>
             </div>
 
-            {integrationsError && (
-              <div className="p-3.5 rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-200">
-                {integrationsError}
-              </div>
-            )}
-
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3.5">
-              {integrations.map((item) => {
-                const { cls, Icon } = integrationBadgeStyle(item.status);
-                return (
-                  <div key={item.id} className="erp-card p-4 flex flex-col justify-between gap-3">
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                        <span>{item.category}</span>
-                        <Database className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400 shrink-0" />
-                      </div>
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-white leading-snug">
-                        {item.name}
-                      </h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                        {item.note}
-                      </p>
+              {INTEGRATION_SHOWCASE.map((item) => (
+                <div key={item.id} className="erp-card p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      <span>{item.category}</span>
+                      <Database className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400 shrink-0" />
                     </div>
-                    <span className={`inline-flex items-center gap-1 self-start text-[10px] font-semibold px-2 py-0.5 rounded border ${cls}`}>
-                      <Icon className="w-3 h-3 shrink-0" />
-                      {item.status}
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white leading-snug">
+                      {item.name}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                      {item.note}
+                    </p>
+                  </div>
+                  <div className="pt-2.5 border-t border-slate-100 dark:border-sky-900/50 flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-mono font-bold text-blue-700 dark:text-sky-300 tabular-data">
+                      {item.metric}
+                    </span>
+                    <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {item.subMetric}
                     </span>
                   </div>
-                );
-              })}
+                </div>
+              ))}
             </div>
           </section>
 
@@ -826,16 +822,16 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 ))}
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                Note: Standards listed above are mapped as applicability-dependent control references inside the Global Compliance workspace. Dharmendra.ai Studio does not claim formal certification, regulatory validation, or legal compliance without documented evidence and independent third-party assessment.
+                Note: Standards listed above are mapped as applicability-dependent control references inside the Global Compliance workspace. Dharmendra App does not claim formal certification, regulatory validation, or legal compliance without documented evidence and independent third-party assessment.
               </p>
             </div>
           </section>
 
-          {/* I. Why Dharmendra.ai Studio? + J. Analytics & Intelligence Preview */}
+          {/* I. Why Dharmendra App? + J. Analytics & Intelligence Preview */}
           <section id="about" className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
             <div className="lg:col-span-7 erp-card p-6 space-y-4">
               <div className="space-y-1">
-                <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Why Dharmendra.ai Studio?</div>
+                <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Why Dharmendra App?</div>
                 <h2 className="text-xl sm:text-2xl font-bold font-display text-slate-900 dark:text-white">
                   One Enterprise. One Connected Platform. Complete Control.
                 </h2>
@@ -854,150 +850,111 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
             </div>
 
             <div className="lg:col-span-5 erp-intel-card p-6 flex flex-col justify-between gap-4">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold font-display text-slate-900 dark:text-white">
-                    Analytics &amp; Intelligence Preview
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Categories populated from authorised live records after login
-                  </p>
-                </div>
-                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/40 whitespace-nowrap">
-                  Demo Labelled
-                </span>
+              <div>
+                <h3 className="text-sm font-bold font-display text-slate-900 dark:text-white">
+                  Analytics &amp; Intelligence Preview
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Connected enterprise KPI snapshot across core operations
+                </p>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-[11px]">
-                {[
-                  'Procurement',
-                  'Inventory',
-                  'Production',
-                  'Quality / QC',
-                  'Approvals',
-                  'Training',
-                  'Financials',
-                  'Fulfilment',
-                  'Compliance',
-                ].map((cat) => (
+                {ANALYTICS_PREVIEW_METRICS.map((item) => (
                   <div
-                    key={cat}
+                    key={item.label}
                     className="rounded-lg border border-slate-200 dark:border-sky-900/60 bg-white dark:bg-[#081830] p-2.5"
                   >
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400">{cat}</div>
-                    <div className="text-xs font-mono font-bold text-blue-700 dark:text-sky-300 mt-0.5">
-                      Live on Sign-In
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">{item.label}</div>
+                    <div className="text-sm font-mono font-bold text-blue-700 dark:text-sky-300 mt-0.5 tabular-data">
+                      {item.value}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {item.sub}
                     </div>
                   </div>
                 ))}
               </div>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => onLaunchGuestDemo()}
-                className="erp-btn-primary w-full py-2.5"
-              >
-                <Eye className="w-4 h-4" />
-                Inspect Interactive Analytics in Guest Demo
-              </button>
             </div>
           </section>
 
-          {/* K. Customer Onboarding & Embedded Staff Login Section */}
-          <section id="login-section" ref={loginSectionRef} className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            <div className="lg:col-span-7 flex flex-col justify-between gap-5">
-              <div className="erp-card p-6 space-y-4">
-                <div className="space-y-1">
-                  <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Customer Onboarding</div>
-                  <h2 className="text-xl font-bold font-display text-slate-900 dark:text-white">
-                    Choose How You Want to Get Started
-                  </h2>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => onOpenLogin()}
-                    className="text-left p-4 rounded-xl border border-slate-200 dark:border-sky-900/60 hover:border-blue-500 bg-slate-50/70 dark:bg-[#081830] space-y-1"
-                  >
-                    <Building2 className="w-4 h-4 text-blue-700 dark:text-sky-400" />
-                    <div className="font-bold text-slate-900 dark:text-white">Existing Organisation Login</div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Sign in with Organisation ID, Email/Mobile, and password.</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDemoSubmitted(false);
-                      setShowDemoModal(true);
-                    }}
-                    className="text-left p-4 rounded-xl border border-slate-200 dark:border-sky-900/60 hover:border-blue-500 bg-slate-50/70 dark:bg-[#081830] space-y-1"
-                  >
-                    <Globe className="w-4 h-4 text-blue-700 dark:text-sky-400" />
-                    <div className="font-bold text-slate-900 dark:text-white">New Organisation Onboarding</div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Provisioned via secure multi-tenant admin workflow.</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenActivate()}
-                    className="text-left p-4 rounded-xl border border-slate-200 dark:border-sky-900/60 hover:border-blue-500 bg-slate-50/70 dark:bg-[#081830] space-y-1"
-                  >
-                    <GraduationCap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <div className="font-bold text-slate-900 dark:text-white">Activate Staff Account</div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Redeem a single-use token issued by your Organisation Admin.</p>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => onLaunchGuestDemo()}
-                    className="text-left p-4 rounded-xl border border-slate-200 dark:border-sky-900/60 hover:border-blue-500 bg-slate-50/70 dark:bg-[#081830] space-y-1 disabled:opacity-60"
-                  >
-                    <Eye className="w-4 h-4 text-blue-700 dark:text-sky-400" />
-                    <div className="font-bold text-slate-900 dark:text-white">Guest Demo Access</div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Explore read-only sample workflows in ORG-DEMO.</p>
-                  </button>
-                </div>
+          {/* K. Customer Onboarding & Registered Organisations */}
+          <section id="login-section" className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <div className="lg:col-span-7 erp-card p-6 space-y-4 flex flex-col justify-between">
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Customer Onboarding</div>
+                <h2 className="text-xl font-bold font-display text-slate-900 dark:text-white">
+                  Choose How You Want to Get Started
+                </h2>
               </div>
-
-              {/* Active Registered Organisations Directory */}
-              <div className="erp-card p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Registered Organisations ({knownOrganisations.length})
-                  </h3>
-                  <span className="text-[11px] font-medium text-blue-700 dark:text-sky-400">
-                    Click to pre-fill sign-in
-                  </span>
-                </div>
-                <div className="divide-y divide-slate-200 dark:divide-sky-900/50 text-xs max-h-48 overflow-y-auto">
-                  {knownOrganisations.map((org) => (
-                    <button
-                      key={org.organisation_id}
-                      type="button"
-                      onClick={() => onOpenLogin(org.organisation_id)}
-                      className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-blue-50/60 dark:hover:bg-sky-950/40 px-2 rounded-lg transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{org.name}</div>
-                        <div className="text-[11px] text-slate-500 truncate">{org.industry} · {org.city}</div>
-                      </div>
-                      <span className="font-mono text-blue-700 dark:text-sky-400 font-bold shrink-0">
-                        {org.organisation_id}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center justify-between pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>Locked out?</span>
-                  <button
-                    type="button"
-                    onClick={onOpenForgot}
-                    className="font-semibold text-blue-700 dark:text-sky-400 hover:underline"
-                  >
-                    Submit Forgot Password Request
-                  </button>
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs flex-1">
+                <button
+                  type="button"
+                  onClick={() => onOpenLogin()}
+                  className="text-left p-4 rounded-xl border border-slate-200 dark:border-sky-900/60 hover:border-blue-500 bg-slate-50/70 dark:bg-[#081830] space-y-1"
+                >
+                  <Building2 className="w-4 h-4 text-blue-700 dark:text-sky-400" />
+                  <div className="font-bold text-slate-900 dark:text-white">Existing Organisation Login</div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Sign in with Organisation ID, Email/Mobile, and password.</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openGuestDemoModal('apply')}
+                  className="text-left p-4 rounded-xl border border-slate-200 dark:border-sky-900/60 hover:border-blue-500 bg-slate-50/70 dark:bg-[#081830] space-y-1"
+                >
+                  <Globe className="w-4 h-4 text-blue-700 dark:text-sky-400" />
+                  <div className="font-bold text-slate-900 dark:text-white">New Organisation Onboarding</div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Provisioned via secure multi-tenant admin workflow.</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenActivate()}
+                  className="text-left p-4 rounded-xl border border-slate-200 dark:border-sky-900/60 hover:border-blue-500 bg-slate-50/70 dark:bg-[#081830] space-y-1"
+                >
+                  <GraduationCap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <div className="font-bold text-slate-900 dark:text-white">Activate Staff Account</div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Redeem a single-use token issued by your Organisation Admin.</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openGuestDemoModal('apply')}
+                  className="text-left p-4 rounded-xl border border-slate-200 dark:border-sky-900/60 hover:border-blue-500 bg-slate-50/70 dark:bg-[#081830] space-y-1"
+                >
+                  <Eye className="w-4 h-4 text-blue-700 dark:text-sky-400" />
+                  <div className="font-bold text-slate-900 dark:text-white">Apply for Guest Demo</div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Submit a request. Access opens only after Super-Super Admin approval.</p>
+                </button>
               </div>
             </div>
 
-            <div className="lg:col-span-5 flex flex-col">{loginCard}</div>
+            {/* Active Registered Organisations Directory */}
+            <div className="lg:col-span-5 erp-card p-6 space-y-3 flex flex-col">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Registered Organisations ({knownOrganisations.length})
+                </h3>
+                <span className="text-[11px] font-medium text-blue-700 dark:text-sky-400">
+                  Click to pre-fill sign-in
+                </span>
+              </div>
+              <div className="divide-y divide-slate-200 dark:divide-sky-900/50 text-xs max-h-60 overflow-y-auto flex-1">
+                {knownOrganisations.map((org) => (
+                  <button
+                    key={org.organisation_id}
+                    type="button"
+                    onClick={() => onOpenLogin(org.organisation_id)}
+                    className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-blue-50/60 dark:hover:bg-sky-950/40 px-2 rounded-lg transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{org.name}</div>
+                      <div className="text-[11px] text-slate-500 truncate">{org.industry} · {org.city}</div>
+                    </div>
+                    <span className="font-mono text-blue-700 dark:text-sky-400 font-bold shrink-0">
+                      {org.organisation_id}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </section>
 
           {/* L. Resources & Contact */}
@@ -1035,7 +992,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
           <div className="space-y-2 md:col-span-2">
             <div className="flex items-center gap-2 font-bold font-display text-slate-900 dark:text-white">
               <Layers className="w-4 h-4 text-blue-700 dark:text-sky-400" />
-              Dharmendra.ai Studio
+              Dharmendra App
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md leading-relaxed">
               One Enterprise. One Connected Platform. Complete Control. Multi-tenant enterprise operations, quality management, governance, and intelligence.
@@ -1067,7 +1024,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
           </div>
         </div>
         <div className="border-t border-slate-100 dark:border-sky-900/40 px-4 sm:px-6 py-4 text-center text-[11px] text-slate-500 dark:text-slate-400">
-          &copy; {new Date().getFullYear()} Dharmendra.ai Studio. Multi-Tenant Enterprise Platform.
+          &copy; {new Date().getFullYear()} Dharmendra App. Multi-Tenant Enterprise Platform.
         </div>
       </footer>
 
@@ -1116,156 +1073,248 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 <button type="button" onClick={() => setSelectedIndustry(null)} className="erp-btn-secondary">
                   Close
                 </button>
-                {selectedIndustry.demoPresetKey ? (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      const preset = selectedIndustry.demoPresetKey;
-                      setSelectedIndustry(null);
-                      onLaunchGuestDemo(preset);
-                    }}
-                    className="erp-btn-primary"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    Launch {selectedIndustry.demoPresetKey.replace('_', ' ')} Demo
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDemoForm((f) => ({ ...f, industry: selectedIndustry.name }));
-                      setSelectedIndustry(null);
-                      setDemoSubmitted(false);
-                      setShowDemoModal(true);
-                    }}
-                    className="erp-btn-primary"
-                  >
-                    Request Configuration Demo
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = selectedIndustry.name;
+                    setSelectedIndustry(null);
+                    openGuestDemoModal('apply', name);
+                  }}
+                  className="erp-btn-primary"
+                >
+                  Apply for Guest Demo
+                </button>
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Request Demo / Contact Modal */}
+      {/* Apply for Guest Demo / Enter Approved Code Modal */}
       {showDemoModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowDemoModal(false);
+          }}
+        >
           <div className="bg-white dark:bg-[#0b1c36] border border-slate-200 dark:border-sky-800 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div className="px-5 py-4 erp-hero-gradient text-white flex items-center justify-between">
+            <div className="px-5 py-4 erp-hero-gradient text-white flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold font-display">Request a Platform Demo</h3>
-                <p className="text-[11px] text-sky-200">Tailored walkthrough or immediate Guest Demo access</p>
+                <h3 className="text-sm font-bold font-display">Guest Demo Access Request</h3>
+                <p className="text-[11px] text-sky-200">
+                  Access is granted strictly after Super-Super Admin approval
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowDemoModal(false)}
                 aria-label="Close demo modal"
-                className="text-white/80 hover:text-white"
+                className="text-white/80 hover:text-white shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <div className="px-5 pt-4 flex gap-1.5 border-b border-slate-200 dark:border-sky-900/50 pb-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setDemoTab('apply');
+                  setDemoError('');
+                }}
+                className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 border transition-colors ${
+                  demoTab === 'apply'
+                    ? 'bg-blue-700 text-white border-blue-700 dark:bg-sky-600 dark:border-sky-500'
+                    : 'bg-slate-50 dark:bg-[#081830] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-sky-900/60 hover:border-blue-400'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Apply for Guest Demo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDemoTab('code');
+                  setDemoCodeError('');
+                }}
+                className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 border transition-colors ${
+                  demoTab === 'code'
+                    ? 'bg-blue-700 text-white border-blue-700 dark:bg-sky-600 dark:border-sky-500'
+                    : 'bg-slate-50 dark:bg-[#081830] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-sky-900/60 hover:border-blue-400'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Enter Approval Code
+              </button>
+            </div>
+
             <div className="p-5 space-y-3.5 text-xs">
-              {demoSubmitted ? (
-                <div className="space-y-3 text-center py-4">
-                  <Cpu className="w-8 h-8 text-blue-600 dark:text-sky-400 mx-auto" />
-                  <div className="font-bold text-slate-900 dark:text-white">
-                    External Email Dispatch Not Configured
+              {demoTab === 'apply' ? (
+                demoSubmitted ? (
+                  <div className="space-y-3 text-center py-3">
+                    <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto" />
+                    <div className="font-bold text-sm text-slate-900 dark:text-white">
+                      Application Submitted for Approval
+                    </div>
+                    {demoRequestRef && (
+                      <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-blue-50 dark:bg-sky-950/60 border border-blue-200 dark:border-sky-700 font-mono text-xs font-bold text-blue-800 dark:text-sky-200">
+                        Reference: {demoRequestRef}
+                      </div>
+                    )}
+                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {demoResultMessage}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Once Super-Super Admin approves your request, return here and enter your issued access code under <strong>Enter Approval Code</strong>.
+                    </p>
+                    <div className="flex justify-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowDemoModal(false)}
+                        className="erp-btn-secondary"
+                      >
+                        Close
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDemoTab('code')}
+                        className="erp-btn-primary"
+                      >
+                        Have an Approval Code?
+                      </button>
+                    </div>
                   </div>
-                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Your inquiry details were captured locally for this session only because outbound SMTP/email dispatch is not active on this server. You can explore the live platform immediately with read-only Guest Demo access.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setShowDemoModal(false);
-                      onLaunchGuestDemo();
-                    }}
-                    className="erp-btn-primary w-full py-2"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    Open Live Guest Demo (ORG-DEMO)
-                  </button>
-                </div>
+                ) : (
+                  <form onSubmit={(e) => void handleSubmitGuestDemoRequest(e)} className="space-y-3">
+                    {demoError && (
+                      <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px]">
+                        {demoError}
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Full Name</label>
+                      <input
+                        required
+                        minLength={2}
+                        value={demoForm.name}
+                        onChange={(e) => setDemoForm((f) => ({ ...f, name: e.target.value }))}
+                        placeholder="Your full name"
+                        className="erp-input"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Organisation</label>
+                        <input
+                          required
+                          minLength={2}
+                          value={demoForm.org}
+                          onChange={(e) => setDemoForm((f) => ({ ...f, org: e.target.value }))}
+                          placeholder="Company name"
+                          className="erp-input"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Work Email</label>
+                        <input
+                          required
+                          type="email"
+                          value={demoForm.email}
+                          onChange={(e) => setDemoForm((f) => ({ ...f, email: e.target.value }))}
+                          placeholder="name@company.com"
+                          className="erp-input"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Role / Designation</label>
+                        <input
+                          value={demoForm.role}
+                          onChange={(e) => setDemoForm((f) => ({ ...f, role: e.target.value }))}
+                          placeholder="e.g., QA Head / CFO"
+                          className="erp-input"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Industry Focus</label>
+                        <select
+                          value={demoForm.industryKey}
+                          onChange={(e) => setDemoForm((f) => ({ ...f, industryKey: e.target.value as DemoIndustryKey }))}
+                          className="erp-input"
+                        >
+                          {DEMO_INDUSTRY_CATALOG.map((p) => (
+                            <option key={p.key} value={p.key}>{p.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Purpose / Modules to Explore</label>
+                      <textarea
+                        rows={2}
+                        value={demoForm.notes}
+                        onChange={(e) => setDemoForm((f) => ({ ...f, notes: e.target.value }))}
+                        placeholder="Briefly describe the workflows you want to review..."
+                        className="erp-input"
+                      />
+                    </div>
+                    <div className="flex items-center justify-end gap-2 pt-2">
+                      <button
+                        type="submit"
+                        disabled={demoSubmitting}
+                        className="erp-btn-primary w-full py-2.5 disabled:opacity-60"
+                      >
+                        {demoSubmitting ? 'Submitting Application...' : 'Submit Guest Demo Application'}
+                      </button>
+                    </div>
+                  </form>
+                )
               ) : (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setDemoSubmitted(true);
-                  }}
-                  className="space-y-3"
-                >
+                <form onSubmit={(e) => void handleRedeemGuestDemoCode(e)} className="space-y-3.5">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Enter the one-time approval code issued by the Super-Super Admin after approving your Guest Demo application.
+                  </p>
+                  {demoCodeError && (
+                    <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px]">
+                      {demoCodeError}
+                    </div>
+                  )}
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Full Name</label>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Approved Access Code
+                    </label>
                     <input
                       required
-                      value={demoForm.name}
-                      onChange={(e) => setDemoForm((f) => ({ ...f, name: e.target.value }))}
-                      className="erp-input"
+                      value={demoAccessCode}
+                      onChange={(e) => setDemoAccessCode(e.target.value.toUpperCase())}
+                      placeholder="GDEMO-XXXX-XXXX-XXXX"
+                      className="erp-input h-10 font-mono uppercase tracking-wider text-sm"
                     />
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Organisation</label>
-                      <input
-                        required
-                        value={demoForm.org}
-                        onChange={(e) => setDemoForm((f) => ({ ...f, org: e.target.value }))}
-                        className="erp-input"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Work Email</label>
-                      <input
-                        required
-                        type="email"
-                        value={demoForm.email}
-                        onChange={(e) => setDemoForm((f) => ({ ...f, email: e.target.value }))}
-                        className="erp-input"
-                      />
-                    </div>
-                  </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Industry Focus</label>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      Demo Industry Workspace
+                    </label>
                     <select
-                      value={demoForm.industry}
-                      onChange={(e) => setDemoForm((f) => ({ ...f, industry: e.target.value }))}
+                      value={demoCodeIndustry}
+                      onChange={(e) => setDemoCodeIndustry(e.target.value as DemoIndustryKey)}
                       className="erp-input"
                     >
-                      {INDUSTRY_SOLUTIONS.map((i) => (
-                        <option key={i.id} value={i.name}>{i.name}</option>
+                      {DEMO_INDUSTRY_CATALOG.map((p) => (
+                        <option key={p.key} value={p.key}>{p.label}</option>
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Focus Modules / Notes</label>
-                    <textarea
-                      rows={2}
-                      value={demoForm.notes}
-                      onChange={(e) => setDemoForm((f) => ({ ...f, notes: e.target.value }))}
-                      className="erp-input"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-2">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => {
-                        setShowDemoModal(false);
-                        onLaunchGuestDemo();
-                      }}
-                      className="text-[11px] font-semibold text-blue-700 dark:text-sky-400 hover:underline"
-                    >
-                      Skip &rarr; Open Guest Demo
-                    </button>
-                    <button type="submit" className="erp-btn-primary">
-                      Continue
-                    </button>
-                  </div>
+                  <button
+                    type="submit"
+                    disabled={isBusy || !demoAccessCode.trim()}
+                    className="erp-btn-primary w-full py-2.5 disabled:opacity-60"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {isBusy ? 'Verifying Approval...' : 'Launch Approved Guest Demo'}
+                  </button>
                 </form>
               )}
             </div>

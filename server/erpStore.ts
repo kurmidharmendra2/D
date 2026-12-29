@@ -100,6 +100,7 @@ export function createEmptyProductionState(): ErpDatabaseState {
   return {
     organisations: [],
     users: [],
+    guestDemoRequests: [],
     passwordResetTickets: [],
     activationTokens: [],
     auditLogs: [],
@@ -312,10 +313,32 @@ export function mergeConcurrentErpStates(
     sessionMap.set(s.sid, { ...prev, ...s, lastActiveAt, ...(revokedAt ? { revokedAt } : {}) });
   }
 
+  const mergedGuestDemoRequests = (() => {
+    const map = new Map<string, NonNullable<ErpDatabaseState['guestDemoRequests']>[number]>();
+    for (const r of remote.guestDemoRequests ?? []) {
+      if (r?.id) map.set(r.id, r);
+    }
+    for (const inc of incoming.guestDemoRequests ?? []) {
+      if (!inc?.id) continue;
+      const prev = map.get(inc.id);
+      if (!prev) {
+        map.set(inc.id, inc);
+        continue;
+      }
+      const pMs = Date.parse(prev.updatedAt || prev.requestedAt || '');
+      const iMs = Date.parse(inc.updatedAt || inc.requestedAt || '');
+      if (!Number.isFinite(pMs) || (Number.isFinite(iMs) && iMs >= pMs)) {
+        map.set(inc.id, inc);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
+  })();
+
   return {
     ...incoming,
     organisations: finalOrganisations,
     users: mergedUsers,
+    guestDemoRequests: mergedGuestDemoRequests,
     costCenters: mergedCostCenters,
     auditLogs: mergedAuditLogs,
     revokedSessionIds: mergedRevoked,
@@ -1035,6 +1058,7 @@ function ensureArrayFields(db: ErpDatabaseState): ErpDatabaseState {
   }
   return {
     ...db,
+    guestDemoRequests: Array.isArray(db.guestDemoRequests) ? db.guestDemoRequests : [],
     passwordResetTickets: Array.isArray(db.passwordResetTickets) ? db.passwordResetTickets : [],
     trainingRecords: Array.isArray(db.trainingRecords) ? db.trainingRecords : [],
     roleMatrices: db.roleMatrices && typeof db.roleMatrices === 'object' ? db.roleMatrices : {},
@@ -1291,6 +1315,7 @@ export interface SessionClaims {
   isGuest?: boolean;
   guestRole?: GuestSandboxRole;
   guestIndustry?: DemoIndustryKey;
+  guestRequestId?: string;
   isSuperDeveloper?: boolean;
   iat: number;
   exp: number;

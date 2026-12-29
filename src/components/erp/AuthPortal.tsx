@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Clock,
-  Eye,
   KeyRound,
   Lock,
   LogOut,
@@ -44,6 +43,7 @@ export const AuthPortal: React.FC<{
   const [remainingAttempts, setRemainingAttempts] = useState<number | null>(null);
   const [lockedUntilIso, setLockedUntilIso] = useState<string | null>(null);
   const [nowTs, setNowTs] = useState(() => Date.now());
+  const [showLoginModal, setShowLoginModal] = useState(false);
 
   // Hierarchical Forgot Password Approval Modal (No Email/OTP)
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -85,7 +85,14 @@ export const AuthPortal: React.FC<{
   const [saLockedUntilIso, setSaLockedUntilIso] = useState<string | null>(null);
   const [saLocalBusy, setSaLocalBusy] = useState(false);
 
-  const authPanelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!showLoginModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowLoginModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showLoginModal]);
 
   useEffect(() => {
     if (!showSuperAdminModal) return;
@@ -149,6 +156,7 @@ export const AuthPortal: React.FC<{
     } else {
       setLockedUntilIso(null);
       setRemainingAttempts(null);
+      setShowLoginModal(false);
     }
   };
 
@@ -413,148 +421,9 @@ export const AuthPortal: React.FC<{
     if (prefillOrgId) {
       setOrganisationId(prefillOrgId);
     }
-    authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setLocalError('');
+    setShowLoginModal(true);
   };
-
-  const loginCardElement = (
-    <div className="erp-card rounded-2xl p-6 sm:p-7 space-y-5 flex flex-col justify-between h-full shadow-[0_8px_28px_rgba(15,23,42,0.06)]">
-      <div className="space-y-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-blue-700 dark:text-sky-400">
-            <Lock className="w-4 h-4 shrink-0" />
-            <h2 className="text-base font-bold font-display text-slate-900 dark:text-white">
-              Organisation Staff Sign In
-            </h2>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Restricted to pre-registered, Admin-approved users. 3 wrong attempts trigger a 3-hour lockout.
-          </p>
-        </div>
-
-        {isLocked && (
-          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
-            <div className="font-bold flex items-center gap-1.5">
-              <ShieldAlert className="w-4 h-4 shrink-0" />
-              Account Temporarily Locked (3-Attempt Policy)
-            </div>
-            <div className="font-mono font-bold text-sm tabular-data">
-              Unlock in {formatCountdown(remainingLockMs)}
-            </div>
-            <p className="text-[11px] text-rose-700 dark:text-rose-300">
-              Submit a hierarchical Forgot Password request below so your Admin can approve a reset and clear this lockout.
-            </p>
-          </div>
-        )}
-
-        {localError && !isLocked && (
-          <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
-            {localError}
-            {remainingAttempts !== null && remainingAttempts > 0 && (
-              <div className="mt-1 font-mono font-semibold text-[11px]">
-                Remaining attempts before lockout: {remainingAttempts} / 3
-              </div>
-            )}
-          </div>
-        )}
-
-        <form onSubmit={(e) => void handlePasswordSignIn(e)} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              Organisation ID
-            </label>
-            <input
-              required
-              list="known-org-ids"
-              value={organisationId}
-              onChange={(e) => setOrganisationId(e.target.value.toUpperCase())}
-              placeholder="e.g., ORG-DEMO"
-              className="erp-input h-10 text-sm font-mono uppercase"
-            />
-            <datalist id="known-org-ids">
-              {knownOrganisations.map((o) => (
-                <option key={o.organisation_id} value={o.organisation_id}>
-                  {o.name}
-                </option>
-              ))}
-            </datalist>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              User ID (Email or Mobile Number)
-            </label>
-            <input
-              required
-              type="text"
-              value={identifier}
-              onChange={(e) => setIdentifier(e.target.value)}
-              placeholder="user@company.com or +919876543210"
-              className="erp-input h-10 text-sm"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              Password
-            </label>
-            <input
-              required
-              type="password"
-              value={passwordInput}
-              onChange={(e) => setPasswordInput(e.target.value)}
-              placeholder="Enter your password"
-              className="erp-input h-10 text-sm font-mono"
-            />
-            <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-              <button
-                type="button"
-                onClick={openForgotModal}
-                className="font-semibold text-blue-700 dark:text-sky-400 hover:underline inline-flex items-center gap-1"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                Forgot Password?
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActError('');
-                  setActSuccess('');
-                  setShowActivateModal(true);
-                }}
-                className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
-              >
-                Activate Account
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={isBusy || isLocked}
-            className="erp-btn-primary w-full h-10 text-xs font-semibold"
-          >
-            {isBusy ? 'Verifying...' : 'Sign In to Workspace'}
-          </button>
-        </form>
-
-        <div className="pt-1">
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => void loginAsGuestDemo()}
-            className="erp-btn-secondary w-full h-9 text-xs font-semibold"
-          >
-            <Eye className="w-3.5 h-3.5 text-blue-700 dark:text-sky-400" />
-            Try Read-Only Guest Demo (ORG-DEMO)
-          </button>
-        </div>
-      </div>
-
-      <div className="pt-3 border-t border-slate-200 dark:border-sky-900/50 text-[11px] text-slate-500 dark:text-slate-400">
-        Need an account? Ask your Organisation Admin to create your account directly or submit a request via an existing active user inside <strong>Profile &amp; Settings</strong>.
-      </div>
-    </div>
-  );
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -569,17 +438,170 @@ export const AuthPortal: React.FC<{
           setActSuccess('');
           setShowActivateModal(true);
         }}
-        onOpenForgot={openForgotModal}
         onOpenSuperAdmin={() => {
           setSaError('');
           setShowSuperAdminModal(true);
         }}
-        onLaunchGuestDemo={(industryKey?: DemoIndustryKey) => {
-          void loginAsGuestDemo(industryKey);
-        }}
-        loginCard={loginCardElement}
-        loginSectionRef={authPanelRef}
+        onLaunchGuestDemo={(accessCode: string, industryKey?: DemoIndustryKey) =>
+          loginAsGuestDemo(accessCode, industryKey)
+        }
       />
+
+      {/* Organisation Staff Sign In Modal */}
+      {showLoginModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowLoginModal(false);
+          }}
+        >
+          <div className="bg-white dark:bg-[#0b1c36] border border-slate-200 dark:border-sky-800 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 erp-hero-gradient text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold font-display leading-tight">
+                    Organisation Staff Sign In
+                  </h2>
+                  <p className="text-[11px] text-sky-200 truncate">
+                    Pre-registered, Admin-approved workspace access
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLoginModal(false)}
+                aria-label="Close sign in dialog"
+                className="text-white/80 hover:text-white shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Restricted to pre-registered, Admin-approved users. 3 wrong attempts trigger a 3-hour lockout.
+              </p>
+
+              {isLocked && (
+                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                    Account Temporarily Locked (3-Attempt Policy)
+                  </div>
+                  <div className="font-mono font-bold text-sm tabular-data">
+                    Unlock in {formatCountdown(remainingLockMs)}
+                  </div>
+                  <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                    Submit a hierarchical Forgot Password request below so your Admin can approve a reset and clear this lockout.
+                  </p>
+                </div>
+              )}
+
+              {localError && !isLocked && (
+                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                  {localError}
+                  {remainingAttempts !== null && remainingAttempts > 0 && (
+                    <div className="mt-1 font-mono font-semibold text-[11px]">
+                      Remaining attempts before lockout: {remainingAttempts} / 3
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handlePasswordSignIn(e)} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Organisation ID
+                  </label>
+                  <input
+                    required
+                    list="known-org-ids"
+                    value={organisationId}
+                    onChange={(e) => setOrganisationId(e.target.value.toUpperCase())}
+                    placeholder="e.g., ORG-DEMO"
+                    className="erp-input h-10 text-sm font-mono uppercase"
+                  />
+                  <datalist id="known-org-ids">
+                    {knownOrganisations.map((o) => (
+                      <option key={o.organisation_id} value={o.organisation_id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    User ID (Email or Mobile Number)
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="user@company.com or +919876543210"
+                    className="erp-input h-10 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    Password
+                  </label>
+                  <input
+                    required
+                    type="password"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Enter your password"
+                    className="erp-input h-10 text-sm font-mono"
+                  />
+                  <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLoginModal(false);
+                        openForgotModal();
+                      }}
+                      className="font-semibold text-blue-700 dark:text-sky-400 hover:underline inline-flex items-center gap-1"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Forgot Password?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLoginModal(false);
+                        setActError('');
+                        setActSuccess('');
+                        setShowActivateModal(true);
+                      }}
+                      className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                    >
+                      Activate Account
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isBusy || isLocked}
+                  className="erp-btn-primary w-full h-10 text-xs font-semibold"
+                >
+                  {isBusy ? 'Verifying...' : 'Sign In to Workspace'}
+                </button>
+              </form>
+
+              <div className="pt-3 border-t border-slate-200 dark:border-sky-900/50 text-[11px] text-slate-500 dark:text-slate-400">
+                Need an account? Ask your Organisation Admin to create your account directly or submit a request via an existing active user inside <strong>Profile &amp; Settings</strong>.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Hierarchical Forgot Password Approval Modal (No Email/OTP) */}
       {showForgotModal && (

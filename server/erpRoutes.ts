@@ -92,6 +92,7 @@ import {
   type SuiteModuleKey,
   type SuiteRecord,
   type UserPrivilegeMatrix,
+  type GuestDemoRequestRecord,
   type UserStatus,
   type WarehouseStockBatch,
 } from '../src/types/erp.ts';
@@ -461,6 +462,23 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   const user = resolution.context.user;
   req.authAccount = resolution.context;
   if (claims.isGuest) {
+    const dbCheck = getErpStoreSync();
+    const boundReqId = claims.guestRequestId;
+    const reqRecord = boundReqId
+      ? (dbCheck.guestDemoRequests ?? []).find((r) => r.id === boundReqId)
+      : undefined;
+    const expMs = reqRecord?.expiresAt ? Date.parse(reqRecord.expiresAt) : NaN;
+    const expired = Number.isFinite(expMs) && Date.now() > expMs;
+    if (!reqRecord || reqRecord.status !== 'APPROVED' || expired) {
+      res.status(401).json({
+        ok: false,
+        code: 'GUEST_DEMO_APPROVAL_REQUIRED',
+        error: expired
+          ? 'Your approved Guest Demo pass has expired. Please apply again for Super-Super Admin approval.'
+          : 'Guest Demo access requires active approval from Super-Super Admin.',
+      });
+      return;
+    }
     req.authClaims = claims;
     req.authUser = user;
     next();
@@ -1183,22 +1201,189 @@ export function createErpRouter(): express.Router {
   // Interactive Guest Sandbox Session (isolated ORG-DEMO sandbox store, never touches live tenant data)
   const VALID_GUEST_ROLES = new Set<GuestSandboxRole>(['OFFICER', 'SUPERVISOR', 'MANAGER', 'VIEWER']);
   const VALID_DEMO_INDUSTRIES = new Set<string>(DEMO_INDUSTRY_CATALOG.map((p) => p.key));
+  const guestRequestRateMap = new Map<string, number[]>();
+  const guestCodeAttemptMap = new Map<string, number[]>();
 
-  router.post('/auth/guest', (req, res) => {
-    if (!loadAndValidateEnv().localDevStoreAllowed) {
-      res.status(403).json({
+  const isRateLimited = (bucket: Map<string, number[]>, key: string, maxHits: number, windowMs: number): boolean => {
+    const now = Date.now();
+    const hits = (bucket.get(key) ?? []).filter((ts) => now - ts < windowMs);
+    if (hits.length >= maxHits) {
+      bucket.set(key, hits);
+      return true;
+    }
+    hits.push(now);
+    bucket.set(key, hits);
+    return false;
+  };
+
+  // Public visitor application for Guest Demo access (requires Super-Super Admin approval)
+  router.post('/auth/guest-demo/request', (req, res) => {
+    const ipKey = String(req.ip || req.headers['x-forwarded-for'] || 'unknown').split(',')[0].trim();
+    if (isRateLimited(guestRequestRateMap, ipKey, 8, 60 * 60 * 1000)) {
+      res.status(429).json({
         ok: false,
-        code: 'DEMO_DISABLED_IN_PRODUCTION',
-        error: 'Guest demo sandbox (ORG-DEMO) is disabled in production environments.',
+        error: 'Too many Guest Demo applications from this address. Please try again later.',
       });
       return;
     }
-    const requested = String(req.body?.role || 'OFFICER').toUpperCase() as GuestSandboxRole;
-    const guestRole: GuestSandboxRole = VALID_GUEST_ROLES.has(requested) ? requested : 'OFFICER';
-    const rawInd = String(req.body?.industryKey || 'PHARMA').toUpperCase();
-    const guestIndustry: DemoIndustryKey = VALID_DEMO_INDUSTRIES.has(rawInd)
+
+    const fullName = String(req.body?.fullName || req.body?.name || '').trim().slice(0, 120);
+    const organisation = String(req.body?.organisation || req.body?.org || '').trim().slice(0, 160);
+    const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 160);
+    const roleTitle = String(req.body?.roleTitle || req.body?.role || '').trim().slice(0, 100);
+    const purpose = String(req.body?.purpose || req.body?.notes || '').trim().slice(0, 600);
+    const rawInd = String(req.body?.industryKey || 'PHARMA').trim().toUpperCase();
+    const industryKey: DemoIndustryKey = VALID_DEMO_INDUSTRIES.has(rawInd)
       ? (rawInd as DemoIndustryKey)
       : 'PHARMA';
+
+    if (fullName.length < 2) {
+      res.status(400).json({ ok: false, error: 'Please enter your full name.' });
+      return;
+    }
+    if (organisation.length < 2) {
+      res.status(400).json({ ok: false, error: 'Please enter your organisation name.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ ok: false, error: 'Please enter a valid work email address.' });
+      return;
+    }
+
+    const db = getErpStoreSync();
+    const existing = [...(db.guestDemoRequests ?? [])];
+    const duplicatePending = existing.find(
+      (r) => r.email.toLowerCase() === email && r.status === 'PENDING'
+    );
+    if (duplicatePending) {
+      res.status(200).json({
+        ok: true,
+        alreadyPending: true,
+        requestId: duplicatePending.id,
+        status: 'PENDING',
+        message: 'You already have a pending Guest Demo request awaiting Super-Super Admin approval.',
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const newReq: GuestDemoRequestRecord = {
+      id: `GDR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      fullName,
+      organisation,
+      email,
+      ...(roleTitle ? { roleTitle } : {}),
+      industryKey,
+      ...(purpose ? { purpose } : {}),
+      status: 'PENDING',
+      requestedAt: nowIso,
+      updatedAt: nowIso,
+      usedCount: 0,
+    };
+
+    const nextDb = {
+      ...db,
+      guestDemoRequests: [newReq, ...existing].slice(0, 500),
+    };
+    saveErpStore(nextDb);
+
+    res.status(201).json({
+      ok: true,
+      requestId: newReq.id,
+      status: 'PENDING',
+      message: 'Your Guest Demo application has been submitted. Access is enabled only after Super-Super Admin approval.',
+    });
+  });
+
+  // Guest Demo sign-in — strictly restricted to Super-Super Admin–approved access codes
+  router.post('/auth/guest', (req, res) => {
+    const ipKey = String(req.ip || req.headers['x-forwarded-for'] || 'unknown').split(',')[0].trim();
+    if (isRateLimited(guestCodeAttemptMap, ipKey, 15, 15 * 60 * 1000)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many Guest Demo code attempts. Please wait 15 minutes and try again.',
+      });
+      return;
+    }
+
+    const rawCode = String(req.body?.accessCode || '').trim().toUpperCase();
+    if (!rawCode) {
+      res.status(403).json({
+        ok: false,
+        code: 'GUEST_DEMO_APPROVAL_REQUIRED',
+        error: 'Guest Demo works only after Super-Super Admin approval. Please apply for access or enter your approved access code.',
+      });
+      return;
+    }
+
+    const suppliedHashHex = crypto.createHash('sha256').update(rawCode).digest('hex');
+    const suppliedHashBuf = Buffer.from(suppliedHashHex, 'hex');
+
+    const db = getErpStoreSync();
+    const list = [...(db.guestDemoRequests ?? [])];
+    const matchIdx = list.findIndex((r) => {
+      if (!r.accessCodeHash || r.accessCodeHash.length !== suppliedHashHex.length) return false;
+      try {
+        return crypto.timingSafeEqual(Buffer.from(r.accessCodeHash, 'hex'), suppliedHashBuf);
+      } catch {
+        return false;
+      }
+    });
+
+    if (matchIdx === -1) {
+      res.status(403).json({
+        ok: false,
+        code: 'INVALID_DEMO_CODE',
+        error: 'Invalid or unapproved Guest Demo access code. Request approval from Super-Super Admin.',
+      });
+      return;
+    }
+
+    const record = list[matchIdx];
+    if (record.status !== 'APPROVED') {
+      res.status(403).json({
+        ok: false,
+        code: 'GUEST_DEMO_NOT_APPROVED',
+        error: `This Guest Demo pass is ${record.status.toLowerCase()} and cannot be used.`,
+      });
+      return;
+    }
+
+    const expMs = record.expiresAt ? Date.parse(record.expiresAt) : NaN;
+    if (Number.isFinite(expMs) && Date.now() > expMs) {
+      res.status(403).json({
+        ok: false,
+        code: 'DEMO_CODE_EXPIRED',
+        error: 'This Guest Demo access code has expired. Please apply again for Super-Super Admin approval.',
+      });
+      return;
+    }
+
+    const maxUses = typeof record.maxUses === 'number' && record.maxUses > 0 ? record.maxUses : 3;
+    if (record.usedCount >= maxUses) {
+      res.status(403).json({
+        ok: false,
+        code: 'DEMO_CODE_LIMIT_REACHED',
+        error: 'This Guest Demo access code has reached its maximum number of uses.',
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    list[matchIdx] = {
+      ...record,
+      usedCount: record.usedCount + 1,
+      lastUsedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    saveErpStore({ ...db, guestDemoRequests: list });
+
+    const requested = String(req.body?.role || 'OFFICER').toUpperCase() as GuestSandboxRole;
+    const guestRole: GuestSandboxRole = VALID_GUEST_ROLES.has(requested) ? requested : 'OFFICER';
+    const rawInd = String(req.body?.industryKey || record.industryKey || 'PHARMA').toUpperCase();
+    const guestIndustry: DemoIndustryKey = VALID_DEMO_INDUSTRIES.has(rawInd)
+      ? (rawInd as DemoIndustryKey)
+      : record.industryKey;
     const meta = getDemoIndustryMeta(guestIndustry);
     const guest = buildGuestSandboxUser(guestRole, meta.orgId);
     const token = signSessionToken({
@@ -1207,6 +1392,7 @@ export function createErpRouter(): express.Router {
       isGuest: true,
       guestRole,
       guestIndustry,
+      guestRequestId: record.id,
     });
     const sandboxDb = getSandboxStoreSync(guestIndustry);
     res.json({
@@ -1239,6 +1425,7 @@ export function createErpRouter(): express.Router {
       isGuest: true,
       guestRole: requested,
       guestIndustry,
+      guestRequestId: req.authClaims.guestRequestId,
     });
     const sandboxDb = getSandboxStoreSync(guestIndustry);
     res.json({
@@ -1276,6 +1463,7 @@ export function createErpRouter(): express.Router {
       isGuest: true,
       guestRole,
       guestIndustry,
+      guestRequestId: req.authClaims.guestRequestId,
     });
     const sandboxDb = getSandboxStoreSync(guestIndustry);
     res.json({

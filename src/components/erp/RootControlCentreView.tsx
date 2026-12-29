@@ -5,6 +5,7 @@ import {
   Bell,
   Crown,
   Database,
+  Eye,
   FileText,
   GitBranch,
   History,
@@ -43,6 +44,7 @@ import {
 } from './RootBuildersPanel';
 import { SuperIntegrationHubPanel } from './SuperIntegrationHubPanel';
 import { SystemDiagnosticsPanel } from './SystemDiagnosticsPanel';
+import { GuestDemoApprovalsPanel } from './GuestDemoApprovalsPanel';
 import { parseApiResponse } from '../../utils/safeFetchJson';
 
 interface TableStat {
@@ -85,6 +87,7 @@ const SECTION_ICONS: Record<RootControlSectionId, React.FC<{ className?: string 
   backup_recovery: History,
   system_health: Activity,
   audit_history: History,
+  guest_demo_approvals: Eye,
 };
 
 export const RootControlCentreView: React.FC = () => {
@@ -104,6 +107,7 @@ export const RootControlCentreView: React.FC = () => {
   const [reauthPwd, setReauthPwd] = useState('');
   const [reauthError, setReauthError] = useState<string | null>(null);
   const [diffVersionId, setDiffVersionId] = useState<string | null>(null);
+  const [pendingGuestDemoCount, setPendingGuestDemoCount] = useState<number>(0);
 
   // Local migration draft inputs
   const [migTitle, setMigTitle] = useState('');
@@ -348,7 +352,14 @@ export const RootControlCentreView: React.FC = () => {
                   <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{s.shortLabel}</span>
                 </span>
-                {s.requiresReauth && <KeyRound className="w-3 h-3 shrink-0 opacity-60" />}
+                <span className="flex items-center gap-1 shrink-0">
+                  {s.id === 'guest_demo_approvals' && pendingGuestDemoCount > 0 && (
+                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono ${active ? 'bg-white/25 text-white' : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200'}`}>
+                      {pendingGuestDemoCount}
+                    </span>
+                  )}
+                  {s.requiresReauth && <KeyRound className="w-3 h-3 opacity-60" />}
+                </span>
               </button>
             );
           })}
@@ -358,7 +369,7 @@ export const RootControlCentreView: React.FC = () => {
           <div className="pb-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-[11px] font-mono text-blue-600 dark:text-sky-400 font-semibold">
-                SECTION {activeSectionMeta.index} / 16
+                SECTION {activeSectionMeta.index} / {ROOT_CONTROL_SECTIONS.length}
               </div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">{activeSectionMeta.label}</h2>
               <p className="text-xs text-slate-500">{activeSectionMeta.description}</p>
@@ -1207,6 +1218,15 @@ export const RootControlCentreView: React.FC = () => {
                 </div>
               ))}
             </div>
+          )}
+
+          {/* 17. Guest Demo Approvals (Super-Super Admin ONLY) */}
+          {section === 'guest_demo_approvals' && (
+            <GuestDemoApprovalsPanel
+              authToken={authToken}
+              notify={notify}
+              onPendingCountChange={setPendingGuestDemoCount}
+            />
           )}
         </section>
       </div>

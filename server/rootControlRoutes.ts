@@ -11,7 +11,7 @@ import {
   type RootControlSectionId,
   type RootSchemaMigration,
 } from '../src/config/rootControl.config.ts';
-import type { ErpDatabaseState, ErpUser, UserStatus } from '../src/types/erp.ts';
+import type { ErpDatabaseState, ErpUser, GuestDemoRequestRecord, UserStatus } from '../src/types/erp.ts';
 import {
   appendServerAudit,
   getErpStoreSync,
@@ -157,6 +157,7 @@ function computeTableStats(db: ErpDatabaseState): Array<{ table: string; group: 
     { table: 'foundationConfigs', group: 'Foundations', records: (db.foundationConfigs ?? []).length, retentionProtected: true },
     { table: 'tenantNumberSequences', group: 'Foundations', records: (db.tenantNumberSequences ?? []).length, retentionProtected: true },
     { table: 'rootConfigHistory', group: 'Module 12', records: (db.rootConfigHistory ?? []).length, retentionProtected: true },
+    { table: 'guestDemoRequests', group: 'Module 12', records: (db.guestDemoRequests ?? []).length, retentionProtected: true },
   ];
 }
 
@@ -695,5 +696,199 @@ export function mountRootControlRoutes(router: Router, deps: RootControlRouteDep
     });
     saveErpStore(nextDb);
     res.json({ ok: true, message: `${target.name}: ${detail}.`, users: nextUsers.filter((u) => !u.isGuest).map((u) => sanitizeUserForClient(u)) });
+  });
+
+  const sanitizeGuestRequest = (r: GuestDemoRequestRecord) => ({
+    id: r.id,
+    fullName: r.fullName,
+    organisation: r.organisation,
+    email: r.email,
+    roleTitle: r.roleTitle,
+    industryKey: r.industryKey,
+    purpose: r.purpose,
+    status: r.status,
+    requestedAt: r.requestedAt,
+    updatedAt: r.updatedAt,
+    reviewedAt: r.reviewedAt,
+    reviewedByName: r.reviewedByName,
+    rejectionReason: r.rejectionReason,
+    expiresAt: r.expiresAt,
+    maxUses: r.maxUses,
+    usedCount: r.usedCount,
+    lastUsedAt: r.lastUsedAt,
+  });
+
+  const summarizeGuestRequests = (items: GuestDemoRequestRecord[]) => ({
+    total: items.length,
+    pending: items.filter((r) => r.status === 'PENDING').length,
+    approved: items.filter((r) => r.status === 'APPROVED').length,
+    rejected: items.filter((r) => r.status === 'REJECTED').length,
+    revoked: items.filter((r) => r.status === 'REVOKED').length,
+  });
+
+  // List Guest Demo applications (Super-Super Admin ONLY — never exposes accessCodeHash)
+  router.get('/root-control/guest-demo-requests', requireAuth, requireRootControl, (_req: AuthedRequest, res) => {
+    const db = getErpStoreSync();
+    const list = [...(db.guestDemoRequests ?? [])].sort(
+      (a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt)
+    );
+    res.json({
+      ok: true,
+      requests: list.map(sanitizeGuestRequest),
+      summary: summarizeGuestRequests(list),
+    });
+  });
+
+  // Approve a Guest Demo request and issue a one-time-displayed access code (stored hashed)
+  router.post('/root-control/guest-demo-requests/:id/approve', requireAuth, requireRootControl, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const id = String(req.params.id || '').trim();
+    const db = getErpStoreSync();
+    const list = [...(db.guestDemoRequests ?? [])];
+    const idx = list.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({ ok: false, error: 'Guest demo request not found.' });
+      return;
+    }
+
+    const rawHours = Number(req.body?.expiryHours ?? 24);
+    const expiryHours = Number.isFinite(rawHours) ? Math.min(168, Math.max(1, Math.round(rawHours))) : 24;
+    const rawMaxUses = Number(req.body?.maxUses ?? 3);
+    const maxUses = Number.isFinite(rawMaxUses) ? Math.min(10, Math.max(1, Math.round(rawMaxUses))) : 3;
+
+    const p1 = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const p2 = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const p3 = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const accessCode = `GDEMO-${p1}-${p2}-${p3}`;
+    const accessCodeHash = crypto.createHash('sha256').update(accessCode).digest('hex');
+
+    const prevStatus = list[idx].status;
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + expiryHours * 60 * 60 * 1000).toISOString();
+
+    const updated: GuestDemoRequestRecord = {
+      ...list[idx],
+      status: 'APPROVED',
+      updatedAt: nowIso,
+      reviewedAt: nowIso,
+      reviewedById: actor.id,
+      reviewedByName: actor.name,
+      rejectionReason: undefined,
+      accessCodeHash,
+      expiresAt,
+      maxUses,
+      usedCount: 0,
+      lastUsedAt: undefined,
+    };
+    list[idx] = updated;
+
+    const nextDb: ErpDatabaseState = { ...db, guestDemoRequests: list };
+    const auditOrg = actor.organisation_id || db.organisations[0]?.organisation_id || 'ORG-ROOT';
+    nextDb.auditLogs = appendServerAudit(nextDb, actor, auditOrg, {
+      module: 'Guest Demo Governance',
+      action: 'APPROVE',
+      recordRef: updated.id,
+      oldValue: prevStatus,
+      newValue: `Approved Guest Demo for ${updated.fullName} (${updated.email}) — expires ${expiresAt}, maxUses ${maxUses}`,
+    });
+    saveErpStore(nextDb);
+
+    res.json({
+      ok: true,
+      accessCode,
+      request: sanitizeGuestRequest(updated),
+      summary: summarizeGuestRequests(list),
+      message: `Approved Guest Demo for ${updated.fullName}. Share the access code securely (shown once).`,
+    });
+  });
+
+  // Reject a Guest Demo request
+  router.post('/root-control/guest-demo-requests/:id/reject', requireAuth, requireRootControl, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const id = String(req.params.id || '').trim();
+    const reason = String(req.body?.reason || '').trim().slice(0, 300);
+    const db = getErpStoreSync();
+    const list = [...(db.guestDemoRequests ?? [])];
+    const idx = list.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({ ok: false, error: 'Guest demo request not found.' });
+      return;
+    }
+
+    const prevStatus = list[idx].status;
+    const nowIso = new Date().toISOString();
+    const updated: GuestDemoRequestRecord = {
+      ...list[idx],
+      status: 'REJECTED',
+      updatedAt: nowIso,
+      reviewedAt: nowIso,
+      reviewedById: actor.id,
+      reviewedByName: actor.name,
+      rejectionReason: reason || 'Request declined by Super-Super Admin.',
+      accessCodeHash: undefined,
+    };
+    list[idx] = updated;
+
+    const nextDb: ErpDatabaseState = { ...db, guestDemoRequests: list };
+    const auditOrg = actor.organisation_id || db.organisations[0]?.organisation_id || 'ORG-ROOT';
+    nextDb.auditLogs = appendServerAudit(nextDb, actor, auditOrg, {
+      module: 'Guest Demo Governance',
+      action: 'REJECT',
+      recordRef: updated.id,
+      oldValue: prevStatus,
+      newValue: `Rejected Guest Demo for ${updated.fullName} (${updated.email})`,
+    });
+    saveErpStore(nextDb);
+
+    res.json({
+      ok: true,
+      request: sanitizeGuestRequest(updated),
+      summary: summarizeGuestRequests(list),
+      message: `Rejected Guest Demo application for ${updated.fullName}.`,
+    });
+  });
+
+  // Revoke an approved Guest Demo access code immediately
+  router.post('/root-control/guest-demo-requests/:id/revoke', requireAuth, requireRootControl, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    const id = String(req.params.id || '').trim();
+    const db = getErpStoreSync();
+    const list = [...(db.guestDemoRequests ?? [])];
+    const idx = list.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({ ok: false, error: 'Guest demo request not found.' });
+      return;
+    }
+
+    const prevStatus = list[idx].status;
+    const nowIso = new Date().toISOString();
+    const updated: GuestDemoRequestRecord = {
+      ...list[idx],
+      status: 'REVOKED',
+      updatedAt: nowIso,
+      reviewedAt: nowIso,
+      reviewedById: actor.id,
+      reviewedByName: actor.name,
+      accessCodeHash: undefined,
+    };
+    list[idx] = updated;
+
+    const nextDb: ErpDatabaseState = { ...db, guestDemoRequests: list };
+    const auditOrg = actor.organisation_id || db.organisations[0]?.organisation_id || 'ORG-ROOT';
+    nextDb.auditLogs = appendServerAudit(nextDb, actor, auditOrg, {
+      module: 'Guest Demo Governance',
+      action: 'UPDATE',
+      recordRef: updated.id,
+      oldValue: prevStatus,
+      newValue: `Revoked Guest Demo access for ${updated.fullName} (${updated.email})`,
+    });
+    saveErpStore(nextDb);
+
+    res.json({
+      ok: true,
+      request: sanitizeGuestRequest(updated),
+      summary: summarizeGuestRequests(list),
+      message: `Revoked Guest Demo access for ${updated.fullName}. Any active demo session is terminated.`,
+    });
   });
 }

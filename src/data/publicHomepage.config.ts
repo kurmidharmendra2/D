@@ -1,7 +1,7 @@
 import type { DemoIndustryKey, ModuleKey } from '../types/erp';
 
 /* ============================================================================
- * Dharmendra.ai Studio — Public Homepage Catalog
+ * Dharmendra App — Public Homepage Catalog
  * Grounded strictly in actual implemented ERP modules and industry presets.
  * Zero fabricated customer logos, certifications, addresses, or phone numbers.
  * ============================================================================ */
@@ -530,7 +530,7 @@ export const RESOURCE_ENTRIES: ResourceDocEntry[] = [
     title: 'Product Documentation',
     summary: 'Architecture overview covering multi-tenancy, module groups, and API readiness.',
     body: [
-      'Dharmendra.ai Studio organizes enterprise operations into core ERP modules (MM, WM, PP, SD, FI, CO, QM, PM, PLM, PS, Gate, HCM, Payroll, Training, eLog) and 32 extended Enterprise Suite workspaces.',
+      'Dharmendra App organizes enterprise operations into core ERP modules (MM, WM, PP, SD, FI, CO, QM, PM, PLM, PS, Gate, HCM, Payroll, Training, eLog) and 32 extended Enterprise Suite workspaces.',
       'All authenticated requests enforce Organisation_ID tenant isolation and the 6-flag Privilege Matrix server-side.',
       'Production deployments connect to PostgreSQL (Supabase compatible) with server-validated secrets and fail-closed readiness checks.',
     ],

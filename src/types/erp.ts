@@ -2260,10 +2260,36 @@ export interface IndustryOpsRecord {
   createdAt: string;
 }
 
+// ---------------- Super-Super Admin Approved Guest Demo Requests ----------------
+export type GuestDemoRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'REVOKED';
+
+export interface GuestDemoRequestRecord {
+  id: string;
+  fullName: string;
+  organisation: string;
+  email: string;
+  roleTitle?: string;
+  industryKey: DemoIndustryKey;
+  purpose?: string;
+  status: GuestDemoRequestStatus;
+  requestedAt: string;
+  updatedAt: string;
+  reviewedAt?: string;
+  reviewedById?: string;
+  reviewedByName?: string;
+  rejectionReason?: string;
+  accessCodeHash?: string;
+  expiresAt?: string;
+  maxUses?: number;
+  usedCount: number;
+  lastUsedAt?: string;
+}
+
 // ---------------- Master Persisted Store ----------------
 export interface ErpDatabaseState {
   organisations: Organisation[];
   users: ErpUser[];
+  guestDemoRequests?: GuestDemoRequestRecord[];
   passwordResetTickets?: PasswordResetTicket[];
   activationTokens?: ActivationTokenRecord[];
   auditLogs: AuditLogEntry[];
