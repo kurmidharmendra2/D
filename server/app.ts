@@ -180,10 +180,153 @@ export function createExpressApp(): express.Express {
     });
   });
 
+  // Read-only, zero-secret public integration connectivity summary for the homepage.
+  // Never marks an integration "Connected" merely because env vars exist.
+  app.get('/api/public/integrations-status', async (req, res) => {
+    const envCfg = loadAndValidateEnv();
+    const pgStatus = getPostgresReadinessStatus();
+    let dbState: 'Connected' | 'Disconnected' | 'Configuration Required' | 'Connection Error' | 'Not Tested' =
+      'Configuration Required';
+    let dbNote = 'DATABASE_URL is not configured on the server.';
+
+    if (envCfg.databaseUrl) {
+      if (req.query.checkDb === '1') {
+        try {
+          const health = await checkPostgresHealth();
+          dbState = health.ok ? 'Connected' : 'Connection Error';
+          dbNote = health.ok
+            ? 'Verified live PostgreSQL query succeeded.'
+            : 'Database connection check failed.';
+        } catch {
+          dbState = 'Connection Error';
+          dbNote = 'Unable to verify PostgreSQL connectivity.';
+        }
+      } else if (pgStatus.driverStatus === 'CONNECTED') {
+        dbState = 'Connected';
+        dbNote = 'PostgreSQL pool is active and verified.';
+      } else if (pgStatus.driverStatus === 'CONNECTION_ERROR') {
+        dbState = 'Connection Error';
+        dbNote = 'Last PostgreSQL health check reported an error.';
+      } else {
+        dbState = 'Not Tested';
+        dbNote = 'DATABASE_URL present; live check not yet run.';
+      }
+    }
+
+    const smtpConfigured = Boolean(
+      (process.env.SMTP_HOST || '').trim() &&
+        (process.env.SMTP_USER || '').trim() &&
+        (process.env.SMTP_PASS || '').trim()
+    );
+    const gmailApiConfigured = Boolean((process.env.GMAIL_CLIENT_ID || '').trim());
+    const fast2SmsConfigured = Boolean((process.env.FAST2SMS_API_KEY || '').trim());
+    const gcpConfigured = Boolean(
+      (process.env.GOOGLE_CLOUD_PROJECT || process.env.GCP_PROJECT || '').trim()
+    );
+    const awsConfigured = Boolean(
+      (process.env.AWS_ACCESS_KEY_ID || '').trim() && (process.env.AWS_REGION || '').trim()
+    );
+    const supabaseStorageConfigured = Boolean(
+      (process.env.SUPABASE_URL || '').trim() &&
+        (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '').trim()
+    );
+    const authHealthy = envCfg.secretsMode !== 'EPHEMERAL_FALLBACK' || envCfg.appEnv !== 'production';
+
+    res.json({
+      ok: true,
+      checkedAt: new Date().toISOString(),
+      integrations: [
+        {
+          id: 'supabase_postgres',
+          name: 'Supabase / PostgreSQL',
+          category: 'Database',
+          status: dbState,
+          note: dbNote,
+        },
+        {
+          id: 'email_gmail',
+          name: 'Gmail / Enterprise Email (SMTP)',
+          category: 'Communication',
+          status: smtpConfigured || gmailApiConfigured ? 'Not Tested' : 'Configuration Required',
+          note:
+            smtpConfigured || gmailApiConfigured
+              ? 'Provider credentials detected; outbound delivery test not executed from public page.'
+              : 'Configure SMTP or Gmail API credentials on the server to enable external dispatch.',
+        },
+        {
+          id: 'fast2sms',
+          name: 'Fast2SMS Gateway',
+          category: 'Notifications',
+          status: fast2SmsConfigured ? 'Not Tested' : 'Configuration Required',
+          note: fast2SmsConfigured
+            ? 'API key detected; live SMS gateway ping not run publicly.'
+            : 'Configure FAST2SMS_API_KEY on the server for SMS alerts.',
+        },
+        {
+          id: 'google_cloud',
+          name: 'Google Cloud Platform',
+          category: 'Cloud Infrastructure',
+          status: gcpConfigured ? 'Not Tested' : 'Configuration Required',
+          note: gcpConfigured
+            ? 'Cloud project variable present; runtime check not run.'
+            : 'Optional cloud services require project configuration.',
+        },
+        {
+          id: 'aws',
+          name: 'Amazon Web Services (AWS)',
+          category: 'Cloud Infrastructure',
+          status: awsConfigured ? 'Not Tested' : 'Configuration Required',
+          note: awsConfigured
+            ? 'AWS credentials detected; connectivity not verified publicly.'
+            : 'Configure AWS region and server credentials if using S3/SES.',
+        },
+        {
+          id: 'external_erp',
+          name: 'External ERP Interfaces (Shopify / QuickBooks)',
+          category: 'ERP Connectors',
+          status: 'Configuration Required',
+          note: 'Connector endpoints return HTTP 501 until merchant/OAuth credentials are provisioned.',
+        },
+        {
+          id: 'apis_webhooks',
+          name: 'REST APIs & Webhooks',
+          category: 'Extensibility',
+          status: 'Connected',
+          note: 'Core Express REST API is responding to health verification.',
+        },
+        {
+          id: 'identity_auth',
+          name: 'Identity, Session & MFA Service',
+          category: 'Security',
+          status: authHealthy ? 'Connected' : 'Configuration Required',
+          note: authHealthy
+            ? 'Signed session middleware and TOTP MFA endpoints are active.'
+            : 'Production SESSION_SECRET / BACKUP_ENCRYPTION_KEY configuration required.',
+        },
+        {
+          id: 'file_storage',
+          name: 'File Storage & Document Services',
+          category: 'Documents',
+          status: supabaseStorageConfigured ? 'Not Tested' : 'Configuration Required',
+          note: supabaseStorageConfigured
+            ? 'Supabase storage URL detected; bucket write test not run publicly.'
+            : 'Configure object storage credentials for external bucket persistence.',
+        },
+        {
+          id: 'payment_statutory',
+          name: 'Payment & Statutory APIs (GST / e-Way)',
+          category: 'Finance & Tax',
+          status: 'Configuration Required',
+          note: 'Internal GST/e-Way document registers are live; live GSP/payment gateways require external onboarding.',
+        },
+      ],
+    });
+  });
+
   // Fail-closed readiness gate: lets the HTTP server bind PORT immediately for Cloud Run
   // health checks while ensuring ERP API routes never run against an uninitialized or invalid DB.
   app.use('/api', async (req, res, next) => {
-    if (req.path === '/health') {
+    if (req.path === '/health' || req.path === '/public/integrations-status') {
       next();
       return;
     }

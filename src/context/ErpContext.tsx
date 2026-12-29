@@ -671,7 +671,7 @@ interface ErpContextValue {
     language?: string;
   }) => Promise<{ ok: boolean; audioBase64?: string; mimeType?: string; error?: string }>;
   changePassword: (newPassword: string) => Promise<boolean>;
-  loginAsGuestDemo: () => Promise<void>;
+  loginAsGuestDemo: (industryKey?: DemoIndustryKey) => Promise<void>;
   switchGuestRole: (role: GuestSandboxRole) => Promise<void>;
   switchGuestIndustry: (industryKey: DemoIndustryKey) => Promise<void>;
   resetGuestSandbox: () => Promise<void>;
@@ -2152,7 +2152,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const loginAsGuestDemo = async () => {
+  const loginAsGuestDemo = async (industryKey: DemoIndustryKey = 'PHARMA') => {
     try {
       setIsBusy(true);
       const res = await apiJson<{
@@ -2165,19 +2165,19 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         data?: ScopedWorkspaceData;
       }>('/api/auth/guest', {
         method: 'POST',
-        body: JSON.stringify({ role: 'OFFICER', industryKey: 'PHARMA' }),
+        body: JSON.stringify({ role: 'OFFICER', industryKey }),
       });
       const orgId = res.activeOrgId || res.user.organisation_id || 'ORG-DEMO';
       setAuthToken(res.token);
       setActiveUser(res.user);
       setGuestRole(res.guestRole ?? 'OFFICER');
-      setGuestIndustry(res.guestIndustry ?? 'PHARMA');
+      setGuestIndustry(res.guestIndustry ?? industryKey);
       setSelectedOrgId(orgId);
       if (res.data) {
         setWorkspace({ ...EMPTY_WORKSPACE, ...res.data, passwordResetTickets: [] });
       }
       await loadWorkspaceAndRights(res.token, res.user, orgId);
-      notify('Entered Interactive Guest Sandbox (ORG-DEMO) as Officer (Maker). Switch Industry or Role anytime.', 'info');
+      notify(`Entered Interactive Guest Sandbox (${orgId}) as Officer (Maker). Switch Industry or Role anytime.`, 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to start guest session.', 'error');
     } finally {

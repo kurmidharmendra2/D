@@ -1,98 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Boxes,
-  Building2,
   Clock,
   Eye,
-  Factory,
-  FileSpreadsheet,
   KeyRound,
-  Landmark,
   Lock,
   LogOut,
-  Moon,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Sun,
-  Users,
   X,
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
 import { parseApiResponse, toSafeErrorText } from '../../utils/safeFetchJson';
-
-const HERO_IMG_PATH = '/src/assets/images/erp_promo_hero_1797614949066.jpg';
-const OPS_IMG_PATH = '/src/assets/images/erp_logistics_operations_1797614950233.jpg';
-
-const ERP_FUNCTIONAL_SUITES = [
-  {
-    code: '01',
-    title: 'Finance, GST, Assets & Treasury',
-    modules: 'Finance & Accounting · CO · AA · Tax · Treasury',
-    summary:
-      'General Ledger, AP/AR invoicing, asset depreciation, GST/TDS/e-Way Bill compliance, bank reconciliation, and profit centers.',
-    barClass: 'from-blue-700 to-blue-500',
-    iconBgClass: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300',
-    accentTextClass: 'text-blue-700 dark:text-sky-400',
-    icon: Landmark,
-  },
-  {
-    code: '02',
-    title: 'Procurement, Warehouse & Freight',
-    modules: 'Procurement & Materials Management · IM · WM · SD · TM',
-    summary:
-      'PR/RFQ/PO approvals, GRN with QC hold, bin/rack lot tracking, MRP shortage PRs, sales dispatch, and shipment costing.',
-    barClass: 'from-sky-600 to-blue-600',
-    iconBgClass: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300',
-    accentTextClass: 'text-blue-700 dark:text-sky-400',
-    icon: Boxes,
-  },
-  {
-    code: '03',
-    title: 'Operations, QA Lab & Plant Ops',
-    modules: 'Production Planning · MES · QM · PM · PLM · PS',
-    summary:
-      'BOM & R&D formula promotion, execution & packing records, inspection release, CAPA, calibration, and CapEx WBS.',
-    barClass: 'from-blue-800 to-blue-600',
-    iconBgClass: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300',
-    accentTextClass: 'text-blue-700 dark:text-sky-400',
-    icon: Factory,
-  },
-  {
-    code: '04',
-    title: 'HCM, Payroll Engine, Gate Pass & RBAC',
-    modules: 'Human Capital Management · Payroll · Exit · Gate · Admin',
-    summary:
-      'Biometric attendance, statutory payroll posted to FI, multi-dept Exit FnF settlement, material gate pass, and tenant RBAC.',
-    barClass: 'from-slate-800 to-blue-700',
-    iconBgClass: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-sky-300',
-    accentTextClass: 'text-blue-700 dark:text-sky-400',
-    icon: Users,
-  },
-];
-
-const PROMO_METRICS = [
-  {
-    value: '15+ Modules',
-    label: 'Unified Finance, SCM, Ops, QA & HR',
-    colorClass: 'text-blue-800 dark:text-sky-300',
-  },
-  {
-    value: '12+ Industries',
-    label: 'Manufacturing, Pharma, Retail, IT, Auto & More',
-    colorClass: 'text-blue-800 dark:text-sky-300',
-  },
-  {
-    value: 'Excel & PDF',
-    label: 'Stock, BOM, Vendors, PO, Ledger & Bulk Import',
-    colorClass: 'text-blue-800 dark:text-sky-300',
-  },
-  {
-    value: 'Audit Ready',
-    label: 'Multi-Tenant RBAC & Tamper-Evident Logs',
-    colorClass: 'text-blue-800 dark:text-sky-300',
-  },
-];
+import { PublicHomepage } from './PublicHomepage';
+import type { DemoIndustryKey } from '../../types/erp';
 
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -123,9 +44,6 @@ export const AuthPortal: React.FC<{
   const [remainingAttempts, setRemainingAttempts] = useState<number | null>(null);
   const [lockedUntilIso, setLockedUntilIso] = useState<string | null>(null);
   const [nowTs, setNowTs] = useState(() => Date.now());
-
-  const [heroImgFailed, setHeroImgFailed] = useState(false);
-  const [opsImgFailed, setOpsImgFailed] = useState(false);
 
   // Hierarchical Forgot Password Approval Modal (No Email/OTP)
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -491,412 +409,177 @@ export const AuthPortal: React.FC<{
     setShowForgotModal(true);
   };
 
-  return (
-    <div className="min-h-screen bg-[#f4f7fb] dark:bg-[#060d1a] text-slate-900 dark:text-slate-100 flex flex-col">
-      {/* Top Navigation Bar with Corner Super-Super Admin Direct Login */}
-      <header className="px-6 py-3.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex items-center justify-between gap-4">
-        <span className="text-lg font-bold tracking-tight font-display whitespace-nowrap shrink-0 bg-gradient-to-r from-blue-900 via-blue-700 to-sky-600 dark:from-white dark:to-sky-400 bg-clip-text text-transparent">
-          Dharmendra ERP
-        </span>
+  const handleOpenLogin = (prefillOrgId?: string) => {
+    if (prefillOrgId) {
+      setOrganisationId(prefillOrgId);
+    }
+    authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
-        <nav className="hidden xl:flex items-center gap-6 text-xs font-medium text-slate-600 dark:text-slate-300">
-          <a href="#erp-suites" className="hover:text-blue-700 dark:hover:text-sky-400 whitespace-nowrap shrink-0 transition-colors">
-            ERP Modules
-          </a>
-          <a href="#operations-showcase" className="hover:text-blue-700 dark:hover:text-sky-400 whitespace-nowrap shrink-0 transition-colors">
-            Exports &amp; Industries
-          </a>
-          <a href="#tenant-directory" className="hover:text-blue-700 dark:hover:text-sky-400 whitespace-nowrap shrink-0 transition-colors">
-            Organisations
-          </a>
-        </nav>
+  const loginCardElement = (
+    <div className="erp-card rounded-2xl p-6 sm:p-7 space-y-5 flex flex-col justify-between h-full shadow-[0_8px_28px_rgba(15,23,42,0.06)]">
+      <div className="space-y-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-blue-700 dark:text-sky-400">
+            <Lock className="w-4 h-4 shrink-0" />
+            <h2 className="text-base font-bold font-display text-slate-900 dark:text-white">
+              Organisation Staff Sign In
+            </h2>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Restricted to pre-registered, Admin-approved users. 3 wrong attempts trigger a 3-hour lockout.
+          </p>
+        </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        {isLocked && (
+          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+            <div className="font-bold flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              Account Temporarily Locked (3-Attempt Policy)
+            </div>
+            <div className="font-mono font-bold text-sm tabular-data">
+              Unlock in {formatCountdown(remainingLockMs)}
+            </div>
+            <p className="text-[11px] text-rose-700 dark:text-rose-300">
+              Submit a hierarchical Forgot Password request below so your Admin can approve a reset and clear this lockout.
+            </p>
+          </div>
+        )}
+
+        {localError && !isLocked && (
+          <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+            {localError}
+            {remainingAttempts !== null && remainingAttempts > 0 && (
+              <div className="mt-1 font-mono font-semibold text-[11px]">
+                Remaining attempts before lockout: {remainingAttempts} / 3
+              </div>
+            )}
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handlePasswordSignIn(e)} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              Organisation ID
+            </label>
+            <input
+              required
+              list="known-org-ids"
+              value={organisationId}
+              onChange={(e) => setOrganisationId(e.target.value.toUpperCase())}
+              placeholder="e.g., ORG-DEMO"
+              className="erp-input h-10 text-sm font-mono uppercase"
+            />
+            <datalist id="known-org-ids">
+              {knownOrganisations.map((o) => (
+                <option key={o.organisation_id} value={o.organisation_id}>
+                  {o.name}
+                </option>
+              ))}
+            </datalist>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              User ID (Email or Mobile Number)
+            </label>
+            <input
+              required
+              type="text"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              placeholder="user@company.com or +919876543210"
+              className="erp-input h-10 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              Password
+            </label>
+            <input
+              required
+              type="password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Enter your password"
+              className="erp-input h-10 text-sm font-mono"
+            />
+            <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={openForgotModal}
+                className="font-semibold text-blue-700 dark:text-sky-400 hover:underline inline-flex items-center gap-1"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Forgot Password?
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActError('');
+                  setActSuccess('');
+                  setShowActivateModal(true);
+                }}
+                className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+              >
+                Activate Account
+              </button>
+            </div>
+          </div>
+
           <button
-            type="button"
-            onClick={onToggleDark}
-            aria-label="Toggle theme"
-            className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800 transition-colors"
+            type="submit"
+            disabled={isBusy || isLocked}
+            className="erp-btn-primary w-full h-10 text-xs font-semibold"
           >
-            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            {isBusy ? 'Verifying...' : 'Sign In to Workspace'}
           </button>
+        </form>
+
+        <div className="pt-1">
           <button
             type="button"
             disabled={isBusy}
             onClick={() => void loginAsGuestDemo()}
-            className="erp-btn-primary px-3.5 py-2"
+            className="erp-btn-secondary w-full h-9 text-xs font-semibold"
           >
-            <Eye className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Login as Guest (Demo Mode)</span>
-            <span className="sm:hidden">Guest Demo</span>
+            <Eye className="w-3.5 h-3.5 text-blue-700 dark:text-sky-400" />
+            Try Read-Only Guest Demo (ORG-DEMO)
           </button>
         </div>
-      </header>
+      </div>
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-7xl mx-auto w-full px-6 py-8 space-y-8">
-        {/* Top Promotional Hero + Right Strict Password Login Card */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-stretch">
-          {/* Left 7 Cols: Corporate Blue Promotional Showcase Banner */}
-          <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl overflow-hidden erp-hero-gradient text-white border border-blue-900/30 shadow-[0_12px_32px_rgba(11,31,59,0.2)]">
-            <div className="relative flex-1 min-h-[260px] flex flex-col justify-end p-7 sm:p-8 overflow-hidden">
-              {!heroImgFailed && (
-                <img
-                  src={HERO_IMG_PATH}
-                  alt="Smart manufacturing and enterprise ERP operations hub"
-                  referrerPolicy="no-referrer"
-                  onError={() => setHeroImgFailed(true)}
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-              )}
-              <div className="absolute inset-0 bg-gradient-to-t from-[#081529]/95 via-[#0b2347]/72 to-[#0a4aa8]/35" />
+      <div className="pt-3 border-t border-slate-200 dark:border-sky-900/50 text-[11px] text-slate-500 dark:text-slate-400">
+        Need an account? Ask your Organisation Admin to create your account directly or submit a request via an existing active user inside <strong>Profile &amp; Settings</strong>.
+      </div>
+    </div>
+  );
 
-              <div className="relative z-10 space-y-3 max-w-2xl">
-                <p className="text-xs font-semibold tracking-wide text-sky-200">
-                  All-in-One Multi-Tenant Enterprise Cloud Suite
-                </p>
-                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight font-display text-balance leading-[1.15] text-white">
-                  Unify Finance, Warehouse, Operations, QA &amp; Payroll in One Platform.
-                </h1>
-                <p className="text-sm text-slate-100/90 leading-relaxed max-w-xl">
-                  Built for Manufacturing, Pharma, Trading, Retail, FMCG, IT Services, Construction, Logistics, Automotive, and more with strict <span className="font-mono font-semibold text-sky-200">Organisation_ID</span> isolation, Admin-governed access, Excel &amp; PDF exports, and compliance readiness.
-                </p>
-                <div className="flex flex-wrap items-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void loginAsGuestDemo()}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-lg bg-white text-blue-900 hover:bg-blue-50 shadow-sm whitespace-nowrap shrink-0 disabled:opacity-60 transition-colors"
-                  >
-                    <Eye className="w-4 h-4" />
-                    Explore Live Guest Demo (ORG-DEMO)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/25 whitespace-nowrap shrink-0 transition-colors"
-                  >
-                    <Building2 className="w-4 h-4" />
-                    Staff Sign In
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* 4-Column Quantitative Proof Strip Inside Hero Footer */}
-            <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
-              {PROMO_METRICS.map((m) => (
-                <div key={m.value} className="p-4 space-y-0.5">
-                  <div className={`text-sm font-bold font-display ${m.colorClass}`}>{m.value}</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                    {m.label}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Right 5 Cols: Clean Password-Only Login Card */}
-          <div
-            ref={authPanelRef}
-            className="lg:col-span-5 erp-card rounded-2xl p-6 sm:p-7 space-y-5 flex flex-col justify-between shadow-[0_8px_28px_rgba(15,23,42,0.06)]"
-          >
-            <div className="space-y-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-blue-700 dark:text-sky-400">
-                  <Lock className="w-4 h-4 shrink-0" />
-                  <h2 className="text-base font-bold font-display text-slate-900 dark:text-white">
-                    Organisation Staff Sign In
-                  </h2>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Restricted to pre-registered, Admin-approved users. 3 wrong attempts trigger a 3-hour lockout.
-                </p>
-              </div>
-
-              {isLocked && (
-                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 space-y-1">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <ShieldAlert className="w-4 h-4 shrink-0" />
-                    Account Temporarily Locked (3-Attempt Policy)
-                  </div>
-                  <div className="font-mono font-bold text-sm tabular-data">
-                    Unlock in {formatCountdown(remainingLockMs)}
-                  </div>
-                  <p className="text-[11px] text-rose-700 dark:text-rose-300">
-                    Submit a hierarchical Forgot Password request below so your Admin can approve a reset and clear this lockout.
-                  </p>
-                </div>
-              )}
-
-              {localError && !isLocked && (
-                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
-                  {localError}
-                  {remainingAttempts !== null && remainingAttempts > 0 && (
-                    <div className="mt-1 font-mono font-semibold text-[11px]">
-                      Remaining attempts before lockout: {remainingAttempts} / 3
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <form onSubmit={(e) => void handlePasswordSignIn(e)} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Organisation ID
-                  </label>
-                  <input
-                    required
-                    list="known-org-ids"
-                    value={organisationId}
-                    onChange={(e) => setOrganisationId(e.target.value.toUpperCase())}
-                    placeholder="e.g., ORG-DEMO"
-                    className="w-full h-10 px-3 text-sm font-mono uppercase rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  <datalist id="known-org-ids">
-                    {knownOrganisations.map((o) => (
-                      <option key={o.organisation_id} value={o.organisation_id}>
-                        {o.name}
-                      </option>
-                    ))}
-                  </datalist>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    User ID (Email or Mobile Number)
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="user@company.com or +919876543210"
-                    className="w-full h-10 px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    Password
-                  </label>
-                  <input
-                    required
-                    type="password"
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="Enter your password"
-                    className="w-full h-10 px-3 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={openForgotModal}
-                      className="font-semibold text-indigo-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      Forgot Password?
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActError('');
-                        setActSuccess('');
-                        setShowActivateModal(true);
-                      }}
-                      className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
-                    >
-                      Activate Account
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isBusy || isLocked}
-                  className="w-full h-10 px-4 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60"
-                >
-                  {isBusy ? 'Verifying...' : 'Sign In to Workspace'}
-                </button>
-              </form>
-
-              <div className="pt-2">
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void loginAsGuestDemo()}
-                  className="w-full h-9 px-3 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-2"
-                >
-                  <Eye className="w-3.5 h-3.5 text-indigo-600 dark:text-sky-400" />
-                  Try Read-Only Guest Demo (ORG-DEMO)
-                </button>
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 space-y-1">
-              <p>
-                Need an account? Ask your Organisation Admin to create your account directly or submit a request via an existing active user inside <strong>Profile &amp; Settings</strong>.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        {/* Section 2: 4 Vibrant Functional ERP Suite Cards */}
-        <section id="erp-suites" className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-bold tracking-tight font-display text-slate-900 dark:text-white">
-                Complete Enterprise Workflows Built for Speed and Auditability
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                Every module adapts headings and KPIs to your organisation&apos;s industry nature and exports clean Excel and PDF reports.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-            {ERP_FUNCTIONAL_SUITES.map((suite) => {
-              const Icon = suite.icon;
-              return (
-                <div
-                  key={suite.code}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col"
-                >
-                  <div className={`h-1.5 w-full bg-gradient-to-r ${suite.barClass}`} />
-                  <div className="p-5 space-y-2.5 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={`font-mono text-xs font-bold ${suite.accentTextClass}`}>
-                        {suite.code}.
-                      </span>
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${suite.iconBgClass}`}>
-                        <Icon className="w-4 h-4" />
-                      </div>
-                    </div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
-                      {suite.title}
-                    </h3>
-                    <div className={`text-[11px] font-mono font-semibold ${suite.accentTextClass}`}>
-                      {suite.modules}
-                    </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {suite.summary}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Section 3: Operations Visual + Exports/Industries + Tenant Directory */}
-        <section id="operations-showcase" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-12">
-            <div className="md:col-span-5 relative min-h-[220px] bg-gradient-to-br from-emerald-600 to-teal-700">
-              {!opsImgFailed && (
-                <img
-                  src={OPS_IMG_PATH}
-                  loading="lazy"
-                  alt="Modern warehouse inventory verification and quality inspection lab"
-                  referrerPolicy="no-referrer"
-                  onError={() => setOpsImgFailed(true)}
-                  className="w-full h-full object-cover"
-                />
-              )}
-            </div>
-            <div className="md:col-span-7 p-6 flex flex-col justify-between gap-4">
-              <div className="space-y-2.5">
-                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                  <FileSpreadsheet className="w-4 h-4" />
-                  Instant Excel &amp; PDF Reporting Across Every Register
-                </div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 font-display leading-snug">
-                  Export Stock, BOM, Vendors, Retest, GRN, PO &amp; Ledger Data — Plus Bulk Inventory Import.
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Configure your Organisation Industry across 12 business presets—Manufacturing, Pharma, Trading, Retail, FMCG, IT Services, Construction, Logistics, Automotive, Agriculture, Hospitality, or Multi-Industry.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void loginAsGuestDemo()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 disabled:opacity-60"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  Preview Reports in ORG-DEMO
-                </button>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Read-only exploration with zero setup
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Registered Organisations Reference Directory */}
-          <div
-            id="tenant-directory"
-            className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-4"
-          >
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Active Registered Organisations ({knownOrganisations.length})
-                </h3>
-                <span className="text-[11px] font-medium text-indigo-600 dark:text-sky-400">
-                  Click to pre-fill ID
-                </span>
-              </div>
-              <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs max-h-48 overflow-y-auto">
-                {knownOrganisations.map((org) => (
-                  <button
-                    key={org.organisation_id}
-                    type="button"
-                    onClick={() => {
-                      setOrganisationId(org.organisation_id);
-                      authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    }}
-                    className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 px-2 rounded-lg transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                        {org.name}
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate">
-                        {org.industry} · {org.city}
-                      </div>
-                    </div>
-                    <span className="font-mono text-indigo-600 dark:text-sky-400 font-bold shrink-0">
-                      {org.organisation_id}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Need help navigating or fixing an issue? Click <strong>Sahayak · Voice &amp; AI</strong> at bottom-right anytime.
-            </p>
-          </div>
-        </section>
-      </main>
-
-      {/* Footer with Corner Super-Super Admin Direct Login */}
-      <footer className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-        <span>
-          Dharmendra ERP · Lifetime Data Retention &amp; Multi-Tenant Organisation Isolation
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            setSaError('');
-            setShowSuperAdminModal(true);
-          }}
-          className="inline-flex items-center gap-1.5 font-semibold text-indigo-700 dark:text-sky-400 hover:underline whitespace-nowrap shrink-0"
-        >
-          <ShieldCheck className="w-3.5 h-3.5" />
-          Super-Super Admin Login &rarr;
-        </button>
-      </footer>
+  return (
+    <div className="min-h-screen flex flex-col">
+      <PublicHomepage
+        darkMode={darkMode}
+        onToggleDark={onToggleDark}
+        isBusy={isBusy}
+        knownOrganisations={knownOrganisations}
+        onOpenLogin={handleOpenLogin}
+        onOpenActivate={() => {
+          setActError('');
+          setActSuccess('');
+          setShowActivateModal(true);
+        }}
+        onOpenForgot={openForgotModal}
+        onOpenSuperAdmin={() => {
+          setSaError('');
+          setShowSuperAdminModal(true);
+        }}
+        onLaunchGuestDemo={(industryKey?: DemoIndustryKey) => {
+          void loginAsGuestDemo(industryKey);
+        }}
+        loginCard={loginCardElement}
+        loginSectionRef={authPanelRef}
+      />
 
       {/* Hierarchical Forgot Password Approval Modal (No Email/OTP) */}
       {showForgotModal && (

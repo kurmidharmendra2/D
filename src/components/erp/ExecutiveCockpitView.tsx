@@ -737,6 +737,138 @@ export const ExecutiveCockpitView: React.FC<ExecutiveCockpitViewProps> = ({
             ]}
           />
 
+          {/* Post-Login My Workspace, Permission-Controlled Quick Actions & Live Operational Alerts */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-4 erp-card p-5 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold font-display text-slate-900 dark:text-white">
+                  My Workspace
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Authorized shortcuts for your daily work
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                {(
+                  [
+                    { label: 'My Tasks', mod: 'suite_project_tracker' as ModuleKey },
+                    { label: 'My Approvals', mod: universalApprovals[0]?.sourceModule || ('dashboard' as ModuleKey) },
+                    { label: 'My Documents', mod: 'suite_dms' as ModuleKey },
+                    { label: 'My Training', mod: 'training' as ModuleKey },
+                    { label: 'My Reports', mod: 'suite_bi' as ModuleKey },
+                    { label: 'Enterprise Email', mod: 'suite_email' as ModuleKey },
+                    { label: 'Profile & Rights', mod: 'my_rights' as ModuleKey },
+                    { label: 'E2E Activity', mod: 'e2e' as ModuleKey },
+                  ]
+                )
+                  .filter((s) => s.mod === 'dashboard' || s.mod === 'my_rights' || can(s.mod, 'view'))
+                  .map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => onNavigateModule(item.mod)}
+                      className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-sky-900/60 bg-slate-50/70 dark:bg-[#081830] hover:border-blue-500 hover:text-blue-700 dark:hover:text-sky-300 font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      <span className="truncate">{item.label}</span>
+                      <ArrowRight className="w-3 h-3 shrink-0 opacity-60" />
+                    </button>
+                  ))}
+              </div>
+            </div>
+
+            <div className="xl:col-span-4 erp-card p-5 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold font-display text-slate-900 dark:text-white">
+                  Quick Actions
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Permission-controlled workflows based on your role
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                {(
+                  [
+                    { label: '+ Purchase Req / PO', mod: 'mm' as ModuleKey },
+                    { label: '+ Create GRN', mod: 'wm' as ModuleKey },
+                    { label: '+ Production Order', mod: 'pp' as ModuleKey },
+                    { label: '+ QC Inspection / SOP', mod: 'qm' as ModuleKey },
+                    { label: '+ Assign Training', mod: 'training' as ModuleKey },
+                    { label: '+ Sales Order', mod: 'sd' as ModuleKey },
+                    { label: '+ Create Project', mod: 'ps' as ModuleKey },
+                    { label: '+ Upload Document', mod: 'suite_dms' as ModuleKey },
+                  ]
+                )
+                  .filter((act) => can(act.mod, 'add'))
+                  .map((act) => (
+                    <button
+                      key={act.label}
+                      type="button"
+                      onClick={() => onNavigateModule(act.mod)}
+                      className="erp-btn-secondary text-[11px] px-2.5 py-1.5"
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                {!(['mm', 'wm', 'pp', 'qm', 'training', 'sd', 'ps', 'suite_dms'] as ModuleKey[]).some((m) => can(m, 'add')) && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 py-2">
+                    Read-only access active. No transaction creation actions are enabled for your current role.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="xl:col-span-4 erp-card p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold font-display text-slate-900 dark:text-white">
+                    Operational Alerts
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Permission-filtered alerts requiring attention
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-bold tabular-nums text-rose-600 dark:text-rose-400">
+                  {criticalAlerts.length}
+                </span>
+              </div>
+              {criticalAlerts.length === 0 ? (
+                <div className="text-[11px] text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5 py-4">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>No active operational alerts in your authorized scope.</span>
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {criticalAlerts.slice(0, 5).map((al) => (
+                    <button
+                      key={al.id}
+                      type="button"
+                      onClick={() => onNavigateModule(al.targetModule)}
+                      className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-sky-900/50 hover:border-blue-500 bg-slate-50/60 dark:bg-[#081830] text-[11px] transition-colors"
+                    >
+                      <span className="min-w-0">
+                        <span className="block font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {al.title}
+                        </span>
+                        <span className="block text-[10px] text-slate-500 truncate">{al.category}</span>
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono font-bold shrink-0 ${
+                          al.severity === 'CRITICAL'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : al.severity === 'WARNING'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-blue-600 dark:text-sky-400'
+                        }`}
+                      >
+                        {al.severity}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Centralized Universal Approval Inbox + Single-Source Material 360 Trace */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             {/* Universal Workflow & Approval Inbox */}
