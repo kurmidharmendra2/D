@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Banknote,
@@ -43,24 +43,6 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { I18nProvider, SUPPORTED_LANGUAGES, useI18n, type SupportedLanguage } from './context/I18nContext';
 import { AuthPortal, ForcePasswordChangeScreen, PendingApprovalScreen } from './components/erp/AuthPortal';
-import { AdminRbacView } from './components/erp/AdminRbacView';
-import { MyRightsView } from './components/erp/MyRightsView';
-import { SystemPurgeView } from './components/erp/SystemPurgeView';
-import { SapMmView } from './components/erp/SapMmView';
-import { SapWmView } from './components/erp/SapWmView';
-import { SapPpView } from './components/erp/SapPpView';
-import { SapSdView } from './components/erp/SapSdView';
-import { SapFiCoView } from './components/erp/SapFiCoView';
-import { SapQmView } from './components/erp/SapQmView';
-import { VivaProeView } from './components/erp/VivaProeView';
-import { SapPmView } from './components/erp/SapPmView';
-import { SapPlmPsView } from './components/erp/SapPlmPsView';
-import { SecurityGateView } from './components/erp/SecurityGateView';
-import { SapHcmPayrollView } from './components/erp/SapHcmPayrollView';
-import { ExecutiveCockpitView } from './components/erp/ExecutiveCockpitView';
-import { TrainingComplianceView } from './components/erp/TrainingComplianceView';
-import { IndustryOpsView } from './components/erp/IndustryOpsView';
-import { ELogView } from './components/erp/ELogView';
 import { ExportHistoryButton } from './components/erp/ExportHistoryModal';
 import {
   UniversalScanButton,
@@ -69,18 +51,58 @@ import {
 } from './components/erp/UniversalScannerModal';
 import { HelpingBot } from './components/erp/HelpingBot';
 import { GuestRoleSwitcherBar } from './components/erp/GuestRoleSwitcherBar';
-import { EnterpriseSuiteView } from './components/erp/EnterpriseSuiteView';
 import { CentralNotificationBell } from './components/erp/CentralNotificationBell';
-import { BulkMasterHubView } from './components/erp/BulkMasterHubView';
-import { ScadaMonitoringView } from './components/erp/ScadaMonitoringView';
-import { RootControlCentreView } from './components/erp/RootControlCentreView';
 import {
   ENTERPRISE_SUITE_MODULES,
   SUITE_CATEGORIES,
   isSuiteModuleKey,
 } from './config/enterpriseSuite.config';
-import { DEMO_INDUSTRY_CATALOG } from './data/demoIndustryPresets';
+import { DEMO_INDUSTRY_CATALOG } from './data/demoIndustryCatalog';
 import type { DemoIndustryKey, ModuleKey } from './types/erp';
+
+// Lazy-loaded heavy ERP views for fast initial load & optimal code splitting
+const AdminRbacView = lazy(() => import('./components/erp/AdminRbacView').then((m) => ({ default: m.AdminRbacView })));
+const MyRightsView = lazy(() => import('./components/erp/MyRightsView').then((m) => ({ default: m.MyRightsView })));
+const SystemPurgeView = lazy(() => import('./components/erp/SystemPurgeView').then((m) => ({ default: m.SystemPurgeView })));
+const SapMmView = lazy(() => import('./components/erp/SapMmView').then((m) => ({ default: m.SapMmView })));
+const SapWmView = lazy(() => import('./components/erp/SapWmView').then((m) => ({ default: m.SapWmView })));
+const SapPpView = lazy(() => import('./components/erp/SapPpView').then((m) => ({ default: m.SapPpView })));
+const SapSdView = lazy(() => import('./components/erp/SapSdView').then((m) => ({ default: m.SapSdView })));
+const SapFiCoView = lazy(() => import('./components/erp/SapFiCoView').then((m) => ({ default: m.SapFiCoView })));
+const SapQmView = lazy(() => import('./components/erp/SapQmView').then((m) => ({ default: m.SapQmView })));
+const VivaProeView = lazy(() => import('./components/erp/VivaProeView').then((m) => ({ default: m.VivaProeView })));
+const SapPmView = lazy(() => import('./components/erp/SapPmView').then((m) => ({ default: m.SapPmView })));
+const SapPlmPsView = lazy(() => import('./components/erp/SapPlmPsView').then((m) => ({ default: m.SapPlmPsView })));
+const SecurityGateView = lazy(() => import('./components/erp/SecurityGateView').then((m) => ({ default: m.SecurityGateView })));
+const SapHcmPayrollView = lazy(() => import('./components/erp/SapHcmPayrollView').then((m) => ({ default: m.SapHcmPayrollView })));
+const ExecutiveCockpitView = lazy(() => import('./components/erp/ExecutiveCockpitView').then((m) => ({ default: m.ExecutiveCockpitView })));
+const TrainingComplianceView = lazy(() => import('./components/erp/TrainingComplianceView').then((m) => ({ default: m.TrainingComplianceView })));
+const IndustryOpsView = lazy(() => import('./components/erp/IndustryOpsView').then((m) => ({ default: m.IndustryOpsView })));
+const ELogView = lazy(() => import('./components/erp/ELogView').then((m) => ({ default: m.ELogView })));
+const EnterpriseSuiteView = lazy(() => import('./components/erp/EnterpriseSuiteView').then((m) => ({ default: m.EnterpriseSuiteView })));
+const BulkMasterHubView = lazy(() => import('./components/erp/BulkMasterHubView').then((m) => ({ default: m.BulkMasterHubView })));
+const ScadaMonitoringView = lazy(() => import('./components/erp/ScadaMonitoringView').then((m) => ({ default: m.ScadaMonitoringView })));
+const RootControlCentreView = lazy(() => import('./components/erp/RootControlCentreView').then((m) => ({ default: m.RootControlCentreView })));
+
+const ModuleLoadingFallback: React.FC = () => (
+  <div
+    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md p-6 space-y-4 animate-pulse"
+    aria-busy="true"
+    aria-label="Loading module"
+  >
+    <div className="flex items-center justify-between gap-4">
+      <div className="h-5 w-48 bg-slate-200 dark:bg-slate-800 rounded" />
+      <div className="h-7 w-28 bg-slate-200 dark:bg-slate-800 rounded" />
+    </div>
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="h-20 bg-slate-100 dark:bg-slate-800/70 rounded" />
+      <div className="h-20 bg-slate-100 dark:bg-slate-800/70 rounded" />
+      <div className="h-20 bg-slate-100 dark:bg-slate-800/70 rounded" />
+      <div className="h-20 bg-slate-100 dark:bg-slate-800/70 rounded" />
+    </div>
+    <div className="h-56 bg-slate-100 dark:bg-slate-800/60 rounded" />
+  </div>
+);
 
 type WorkspaceRouteKey =
   | ModuleKey
@@ -1109,7 +1131,9 @@ const ErpWorkspaceShell: React.FC = () => {
         <main className="flex-1 p-4 lg:p-6 overflow-y-auto">
           <div className="max-w-7xl mx-auto">
             <ErrorBoundary resetKey={`${activeOrgId}-${activeModule}`} inline>
-              <div key={`${activeOrgId}-${activeModule}`}>{renderModule()}</div>
+              <Suspense fallback={<ModuleLoadingFallback />}>
+                <div key={`${activeOrgId}-${activeModule}`}>{renderModule()}</div>
+              </Suspense>
             </ErrorBoundary>
           </div>
         </main>

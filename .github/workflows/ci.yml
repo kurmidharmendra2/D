@@ -1,0 +1,39 @@
+name: CI — Dharmendra.ai Studio ERP
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    name: Typecheck, Build & Full Test Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      APP_ENV: test
+      STRICT_PRODUCTION_SECRETS: 'false'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck (lint)
+        run: npm run lint
+
+      - name: Production build (client, server, Vercel bundle)
+        run: npm run build
+
+      - name: Run unified ERP, security, persistence, and integration test suite
+        run: npm test

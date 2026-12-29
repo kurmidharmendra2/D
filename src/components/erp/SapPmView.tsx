@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
-import { DEPARTMENTS } from '../../data/erpDemoSeed';
+import { DEPARTMENTS } from '../../data/erpConstants';
 import { buildDefaultQualificationStages } from '../../utils/erpGovernance';
 import { mul4, round4 } from '../../utils/precisionCalc';
 import { DocumentAttachmentsButton } from './DocumentAttachmentsButton';

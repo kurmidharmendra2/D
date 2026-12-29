@@ -15,7 +15,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { ALL_MODULES, DEPARTMENTS } from '../../data/erpDemoSeed';
+import { ALL_MODULES, DEPARTMENTS } from '../../data/erpConstants';
 import { useErp } from '../../context/ErpContext';
 import type { ModuleKey } from '../../types/erp';
 import { RootSecurityProfilePanel } from './RootSecurityProfilePanel';

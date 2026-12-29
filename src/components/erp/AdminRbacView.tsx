@@ -20,7 +20,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { ALL_MODULES, buildPrivilegesForRole, DEPARTMENTS } from '../../data/erpDemoSeed';
+import { ALL_MODULES, buildPrivilegesForRole, DEPARTMENTS } from '../../data/erpConstants';
 import { useErp } from '../../context/ErpContext';
 import { exportAuditTrail } from '../../utils/erpPdfExcel';
 import {

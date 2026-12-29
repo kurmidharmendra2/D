@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
 import { downloadCoaPdf } from '../../utils/erpPdfExcel';
-import { DEPARTMENTS } from '../../data/erpDemoSeed';
+import { DEPARTMENTS } from '../../data/erpConstants';
 import { DocumentAttachmentsButton } from './DocumentAttachmentsButton';
 import { UniversalPrintModal } from './PrintDocuments';
 import { SopQuestionsSetupSection } from './SopQuestionsSetupSection';

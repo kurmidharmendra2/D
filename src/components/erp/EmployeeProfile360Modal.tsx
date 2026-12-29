@@ -216,7 +216,7 @@ export const EmployeeProfile360Modal: React.FC<{
               title={canEdit ? 'Click to upload employee photo' : emp.name}
             >
               {emp.photoDataUrl ? (
-                <img src={emp.photoDataUrl} alt={emp.name} className="w-full h-full object-cover" />
+                <img src={emp.photoDataUrl} alt={emp.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
               ) : (
                 <span className="text-sm font-bold text-slate-700 dark:text-slate-200">{initials}</span>
               )}

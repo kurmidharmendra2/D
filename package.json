@@ -14,7 +14,8 @@
     "clean": "rm -rf dist dist-server server.js",
     "lint": "tsc --noEmit",
     "test:integrity": "tsx server/erpIntegrity.test.ts",
-    "test:security": "tsx server/securityHardening.test.ts"
+    "test:security": "tsx server/securityHardening.test.ts",
+    "test": "tsx server/part1Remediation.test.ts && tsx server/part2SecurityAndIntegration.test.ts && tsx server/erpMasterAudit.test.ts && tsx server/vivaProe.test.ts && tsx server/invalidResponseFix.test.ts && tsx server/permanentPersistence.test.ts && tsx server/orgRegistrationSession.test.ts && tsx server/rootAuthSecurity.test.ts && tsx server/securityRemediation.test.ts && tsx server/securityHardening.test.ts && tsx server/erpIntegrity.test.ts && tsx server/p2pBackbone.test.ts && tsx server/ppPiLifecycle.test.ts && tsx server/sdO2cLifecycle.test.ts && tsx server/wmEwmGmp.test.ts && tsx server/foundations.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

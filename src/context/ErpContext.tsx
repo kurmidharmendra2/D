@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { buildPrivilegesForRole } from '../data/erpDemoSeed';
+import { buildPrivilegesForRole } from '../data/erpConstants';
 import { setDemoWatermarkActive } from '../utils/erpPdfExcel';
 import { parseApiResponse } from '../utils/safeFetchJson';
 import {

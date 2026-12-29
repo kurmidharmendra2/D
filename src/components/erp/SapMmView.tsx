@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
 import { exportTableToExcel, exportTableToPdf } from '../../utils/erpPdfExcel';
-import { DEPARTMENTS } from '../../data/erpDemoSeed';
+import { DEPARTMENTS } from '../../data/erpConstants';
 import { DocumentAttachmentsButton } from './DocumentAttachmentsButton';
 import { PrintablePoModal } from './PrintDocuments';
 import { SapMmLedgerObycPanel, SapMmP2pChainPanel } from './SapMmP2pPanels';

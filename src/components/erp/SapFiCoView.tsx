@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
 import { downloadGstInvoicePdf, exportTableToExcel } from '../../utils/erpPdfExcel';
-import { DEPARTMENTS } from '../../data/erpDemoSeed';
+import { DEPARTMENTS } from '../../data/erpConstants';
 import { DocumentAttachmentsButton } from './DocumentAttachmentsButton';
 import { EwayBillPrintView } from './EwayBillPrintView';
 import type { ArInvoice, BankAccountRecord, FixedAsset, InternalOrder, TaxComplianceEntry } from '../../types/erp';

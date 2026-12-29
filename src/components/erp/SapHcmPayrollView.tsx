@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
 import { downloadFnfSettlementPdf, downloadPayslipPdf, exportTableToExcel } from '../../utils/erpPdfExcel';
-import { DEPARTMENTS } from '../../data/erpDemoSeed';
+import { DEPARTMENTS } from '../../data/erpConstants';
 import { CORPORATE_DEPARTMENTS, DESIGNATION_LADDER } from '../../utils/erpGovernance';
 import { DocumentAttachmentsButton } from './DocumentAttachmentsButton';
 import { EmployeeProfile360Modal } from './EmployeeProfile360Modal';

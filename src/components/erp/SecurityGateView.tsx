@@ -593,7 +593,7 @@ export const SecurityGateView: React.FC = () => {
                   {cameraActive ? (
                     <video ref={videoRef} muted playsInline className="w-full h-full object-cover" />
                   ) : visitorForm.photoDataUrl ? (
-                    <img src={visitorForm.photoDataUrl} alt="Visitor preview" className="w-full h-full object-cover" />
+                    <img src={visitorForm.photoDataUrl} alt="Visitor preview" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                   ) : (
                     <Camera className="w-8 h-8 text-slate-400" />
                   )}
@@ -1065,7 +1065,7 @@ export const SecurityGateView: React.FC = () => {
             <div className="flex items-start gap-3">
               <div className="w-24 h-28 border border-slate-400 rounded overflow-hidden bg-slate-100 flex items-center justify-center shrink-0">
                 {printVisitorTarget.photoDataUrl ? (
-                  <img src={printVisitorTarget.photoDataUrl} alt={printVisitorTarget.visitorName} className="w-full h-full object-cover" />
+                  <img src={printVisitorTarget.photoDataUrl} alt={printVisitorTarget.visitorName} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                 ) : (
                   <span className="text-[10px] text-slate-400 text-center px-1">No Photo</span>
                 )}

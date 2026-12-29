@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   TriangleAlert,
 } from 'lucide-react';
-import { ALL_MODULES } from '../../data/erpDemoSeed';
+import { ALL_MODULES } from '../../data/erpConstants';
 import { useErp } from '../../context/ErpContext';
 import { parseApiResponse } from '../../utils/safeFetchJson';
 
