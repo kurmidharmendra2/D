@@ -403,6 +403,8 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
 
   const enforceStrictSecrets =
     cleanEnvValue(process.env.STRICT_PRODUCTION_SECRETS).toLowerCase() === 'true';
+  // Vercel Production must NEVER fall back to ephemeral/tmp local secrets.
+  const requireConfiguredSecrets = enforceStrictSecrets || (isVercelProduction && appEnv !== 'test');
 
   const hasValidSessionSecret =
     Boolean(rawSessionSecret) && !isWeakPlaceholder(rawSessionSecret) && rawSessionSecret.length >= 32;
@@ -415,12 +417,12 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
 
   if (!hasValidSessionSecret) {
     const msg = 'SESSION_SECRET must be explicitly configured with at least 32 characters in production.';
-    if (enforceStrictSecrets) errors.push(msg);
+    if (requireConfiguredSecrets) errors.push(msg);
     else if (isProduction || appEnv === 'staging') warnings.push(msg);
   }
   if (!hasValidBackupKey) {
     const msg = 'BACKUP_ENCRYPTION_KEY must be explicitly configured with at least 32 characters in production.';
-    if (enforceStrictSecrets) errors.push(msg);
+    if (requireConfiguredSecrets) errors.push(msg);
     else if (isProduction || appEnv === 'staging') warnings.push(msg);
   }
   if (!hasValidDatabaseUrl) {

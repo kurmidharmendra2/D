@@ -67,8 +67,12 @@ export function createExpressApp(): express.Express {
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
         res.setHeader('Vary', 'Origin');
-      } else if (req.method === 'OPTIONS') {
-        res.status(403).json({ ok: false, error: 'Cross-origin request blocked by CORS policy.' });
+      } else if (req.method === 'OPTIONS' || !['GET', 'HEAD'].includes(req.method.toUpperCase())) {
+        res.status(403).json({
+          ok: false,
+          code: 'CSRF_ORIGIN_BLOCKED',
+          error: 'Cross-origin request blocked by CORS/CSRF origin policy.',
+        });
         return;
       }
       if (req.method === 'OPTIONS' && isAllowed) {

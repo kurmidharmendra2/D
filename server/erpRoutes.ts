@@ -1375,6 +1375,10 @@ export function createErpRouter(): express.Router {
     }
 
     const prevHashes = Array.isArray(user.passwordHistory) ? user.passwordHistory : [];
+    if (user.passwordHash && verifySecret(newPassword, user.passwordHash)) {
+      res.status(400).json({ ok: false, error: 'New password cannot match your current password.' });
+      return;
+    }
     if (prevHashes.some((h) => verifySecret(newPassword, h))) {
       res.status(400).json({ ok: false, error: 'Cannot reuse any of your last 5 passwords.' });
       return;
@@ -1397,22 +1401,34 @@ export function createErpRouter(): express.Router {
       lockedUntil: null,
     };
 
+    const otherSids = (db.activeSessions ?? [])
+      .filter((s) => s.userId === user.id && !s.revokedAt && s.sid !== req.authClaims?.sid)
+      .map((s) => s.sid);
+
     const nextDb = {
       ...db,
       users: db.users.map((u) => (u.id === user.id ? updatedUser : u)),
+      revokedSessionIds: [...new Set([...otherSids, ...(db.revokedSessionIds ?? [])])].slice(0, 1000),
+      activeSessions: (db.activeSessions ?? []).map((s) =>
+        s.userId === user.id && s.sid !== req.authClaims?.sid && !s.revokedAt ? { ...s, revokedAt: nowIso } : s
+      ),
     };
     nextDb.auditLogs = appendServerAudit(nextDb, updatedUser, user.organisation_id, {
       module: 'Security',
       action: 'PASSWORD_CHANGE',
       recordRef: user.isSuperDeveloper ? 'ROOT_DEVELOPER' : user.email || user.mobile || user.id,
       oldValue: isPasswordExpired(user) ? 'Expired / Uninitialized' : 'Active',
-      newValue: '8-character password rotated (30-day cycle)',
+      newValue:
+        otherSids.length > 0
+          ? `8-character password rotated (30-day cycle); ${otherSids.length} other session(s) revoked`
+          : '8-character password rotated (30-day cycle)',
     });
     saveErpStore(nextDb);
 
     res.json({
       ok: true,
       user: sanitizeUserForClient(updatedUser),
+      revokedSessions: otherSids.length,
       message: '8-character password updated successfully.',
     });
   });
