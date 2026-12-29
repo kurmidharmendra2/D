@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type express from 'express';
+import { redactError, redactSecrets } from './secretRedactor.ts';
 
 export interface ClassifiedApiError {
   status: number;
@@ -32,17 +33,10 @@ const STATUS_CODE_MAP = new Map<number, string>([
 ]);
 
 /**
- * Strips database URLs, passwords, JWTs, API keys, and bearer tokens from server log strings.
+ * Strips database URLs, passwords, JWTs, API keys, live secret values, and bearer tokens from server log strings.
  */
 export function sanitizeErrorForLog(err: unknown): string {
-  const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err || 'Unknown error');
-  return raw
-    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DATABASE_URL]')
-    .replace(/password\s*[=:]\s*[^\s&;,'"]+/gi, 'password=[REDACTED]')
-    .replace(/bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED_JWT]')
-    .replace(/\b(?:AIza|sk-|ghp_|sb_secret_)[A-Za-z0-9_-]{12,}/g, '[REDACTED_KEY]')
-    .slice(0, 320);
+  return redactError(err, 320);
 }
 
 export function resolveRequestId(req: express.Request): string {
@@ -275,13 +269,14 @@ export function buildErrorEnvelope(code: string, message: string, errorId: strin
   errorId: string;
   message: string;
 } {
+  const safeMessage = redactSecrets(message, { maxLength: 600 });
   return {
     ok: false,
     success: false,
-    error: { code, message, errorId },
+    error: { code, message: safeMessage, errorId },
     code,
     errorId,
-    message,
+    message: safeMessage,
   };
 }
 

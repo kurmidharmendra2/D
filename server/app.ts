@@ -1,6 +1,7 @@
 import express from 'express';
 import dotenv from 'dotenv';
-import { getSafeConfigDiagnostics, loadAndValidateEnv } from './envConfig.ts';
+import { getPublicConfigDiagnostics, loadAndValidateEnv } from './envConfig.ts';
+import { redactSecrets } from './secretRedactor.ts';
 import { createErpRouter } from './erpRoutes.ts';
 import {
   flushPendingPostgresWrites,
@@ -151,10 +152,39 @@ export function createExpressApp(): express.Express {
     }
     const pgStatus = getPostgresReadinessStatus();
     const persistence = getPersistenceStatus();
-    const configDiagnostics = getSafeConfigDiagnostics({
+    const configDiagnostics = getPublicConfigDiagnostics({
       dbCheckAttempted,
       dbConnected,
     });
+    const publicDbConfig = {
+      configured: pgStatus.databaseConfig.configured,
+      valid: pgStatus.databaseConfig.valid,
+      protocol: pgStatus.databaseConfig.protocol,
+      hostname: pgStatus.databaseConfig.hostname,
+      port: pgStatus.databaseConfig.port,
+      database: pgStatus.databaseConfig.database,
+      isPooler: pgStatus.databaseConfig.isPooler,
+      hasUsername: pgStatus.databaseConfig.hasUsername,
+      hasPassword: pgStatus.databaseConfig.hasPassword,
+      sslModeParam: pgStatus.databaseConfig.sslModeParam,
+      issues: pgStatus.databaseConfig.issues.map((i) =>
+        redactSecrets(i, { maxLength: 240, redactEnvNames: true })
+      ),
+    };
+    const publicDirectDbConfig = pgStatus.directDatabaseConfig
+      ? {
+          configured: pgStatus.directDatabaseConfig.configured,
+          valid: pgStatus.directDatabaseConfig.valid,
+          protocol: pgStatus.directDatabaseConfig.protocol,
+          hostname: pgStatus.directDatabaseConfig.hostname,
+          port: pgStatus.directDatabaseConfig.port,
+          database: pgStatus.directDatabaseConfig.database,
+          isPooler: pgStatus.directDatabaseConfig.isPooler,
+          issues: pgStatus.directDatabaseConfig.issues.map((i) =>
+            redactSecrets(i, { maxLength: 240, redactEnvNames: true })
+          ),
+        }
+      : undefined;
     res.json({
       ok: true,
       success: true,
@@ -165,11 +195,22 @@ export function createExpressApp(): express.Express {
       postgres: pgStatus.driverStatus,
       driver: pgStatus.driver,
       ssl: pgStatus.ssl,
-      ...(pgStatus.lastError ? { postgresHint: pgStatus.lastError } : {}),
-      ...(pgStatus.lastDiagnostic ? { postgresDiagnostic: pgStatus.lastDiagnostic } : {}),
+      ...(pgStatus.lastError
+        ? { postgresHint: redactSecrets(pgStatus.lastError, { maxLength: 240, redactEnvNames: true }) }
+        : {}),
+      ...(pgStatus.lastDiagnostic
+        ? {
+            postgresDiagnostic: {
+              errorId: pgStatus.lastDiagnostic.errorId,
+              category: pgStatus.lastDiagnostic.category,
+              code: pgStatus.lastDiagnostic.code,
+              timestamp: pgStatus.lastDiagnostic.timestamp,
+            },
+          }
+        : {}),
       ...(schemaCheck ? { schema: schemaCheck } : {}),
-      databaseConfig: pgStatus.databaseConfig,
-      ...(pgStatus.directDatabaseConfig ? { directDatabaseConfig: pgStatus.directDatabaseConfig } : {}),
+      databaseConfig: publicDbConfig,
+      ...(publicDirectDbConfig ? { directDatabaseConfig: publicDirectDbConfig } : {}),
       storageMode: persistence.mode,
       persistenceMode: persistence.mode,
       pgVerified: persistence.pgVerified,
@@ -187,7 +228,7 @@ export function createExpressApp(): express.Express {
     const pgStatus = getPostgresReadinessStatus();
     let dbState: 'Connected' | 'Disconnected' | 'Configuration Required' | 'Connection Error' | 'Not Tested' =
       'Configuration Required';
-    let dbNote = 'DATABASE_URL is not configured on the server.';
+    let dbNote = 'Database connection is not configured on the server.';
 
     if (envCfg.databaseUrl) {
       if (req.query.checkDb === '1') {
@@ -209,7 +250,7 @@ export function createExpressApp(): express.Express {
         dbNote = 'Last PostgreSQL health check reported an error.';
       } else {
         dbState = 'Not Tested';
-        dbNote = 'DATABASE_URL present; live check not yet run.';
+        dbNote = 'Database configuration present; live check not yet run.';
       }
     }
 
@@ -260,7 +301,7 @@ export function createExpressApp(): express.Express {
           status: fast2SmsConfigured ? 'Not Tested' : 'Configuration Required',
           note: fast2SmsConfigured
             ? 'API key detected; live SMS gateway ping not run publicly.'
-            : 'Configure FAST2SMS_API_KEY on the server for SMS alerts.',
+            : 'Configure the SMS gateway API key on the server for SMS alerts.',
         },
         {
           id: 'google_cloud',
@@ -301,7 +342,7 @@ export function createExpressApp(): express.Express {
           status: authHealthy ? 'Connected' : 'Configuration Required',
           note: authHealthy
             ? 'Signed session middleware and TOTP MFA endpoints are active.'
-            : 'Production SESSION_SECRET / BACKUP_ENCRYPTION_KEY configuration required.',
+            : 'Production authentication and backup encryption key configuration required.',
         },
         {
           id: 'file_storage',

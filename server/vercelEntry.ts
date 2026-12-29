@@ -5,7 +5,7 @@ import {
   flushPendingPostgresWrites,
   refreshStoreFromPostgresIfStale,
 } from './app.ts';
-import { getSafeConfigDiagnostics } from './envConfig.ts';
+import { getPublicConfigDiagnostics, getSafeConfigDiagnostics } from './envConfig.ts';
 import { buildErrorEnvelope, classifyServerError, resolveRequestId, sanitizeErrorForLog } from './apiResponse.ts';
 
 let cachedApp: ReturnType<typeof createExpressApp> | null = null;
@@ -80,7 +80,7 @@ export default async function handler(req: Request, res: Response): Promise<void
     app = cachedApp ?? getOrCreateApp();
   } catch (err) {
     if (isHealthCheck) {
-      const diagnostics = getSafeConfigDiagnostics();
+      const diagnostics = getPublicConfigDiagnostics();
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');

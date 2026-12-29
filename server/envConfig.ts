@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { redactSecrets } from './secretRedactor.ts';
 
 export type AppEnvironment = 'development' | 'staging' | 'production' | 'test';
 
@@ -49,6 +50,24 @@ export interface ValidatedEnvConfig {
 
 export type SecretConfigStatus = 'VALID' | 'MISSING' | 'INVALID';
 export type DatabaseConfigStatus = 'CONFIGURED' | 'MISSING' | 'INVALID' | 'CONNECTION FAILED';
+
+export interface PublicConfigDiagnostics {
+  database: DatabaseConfigStatus;
+  sessionSecret: SecretConfigStatus;
+  backupEncryptionKey: SecretConfigStatus;
+  mfaService: 'READY' | 'NOT READY';
+  productionConfiguration: 'READY' | 'NOT READY';
+  missingCount: number;
+  invalidCount: number;
+  runtime: {
+    appEnv: AppEnvironment;
+    isProduction: boolean;
+    isVercelRuntime: boolean;
+    isVercelProduction: boolean;
+    strictProductionSecrets: boolean;
+    localDevStoreAllowed: boolean;
+  };
+}
 
 export interface SafeConfigDiagnostics {
   database: DatabaseConfigStatus;
@@ -486,11 +505,11 @@ export function loadAndValidateEnv(): ValidatedEnvConfig {
   }
 
   if (errors.length > 0) {
-    throw new Error(`[FATAL STARTUP CONFIG ERROR] ${errors.join(' | ')}`);
+    throw new Error(`[FATAL STARTUP CONFIG ERROR] ${redactSecrets(errors.join(' | '), { maxLength: 600 })}`);
   }
 
   if (warnings.length > 0 && !startupLogged) {
-    console.warn(`[Dharmendra ERP Startup Warning] ${warnings.join(' | ')}`);
+    console.warn(`[Dharmendra ERP Startup Warning] ${redactSecrets(warnings.join(' | '), { maxLength: 600 })}`);
   }
 
   const needsFallback = !hasValidSessionSecret || !rawSigningSecret || !hasValidBackupKey;
@@ -669,5 +688,28 @@ export function getSafeConfigDiagnostics(options?: {
       strictProductionSecrets,
       localDevStoreAllowed,
     },
+  };
+}
+
+/**
+ * Public-safe, status-only diagnostics suitable for unauthenticated health checks.
+ * Exposes configuration readiness enums and counts ONLY — never secret values,
+ * environment variable names, hostnames, or detailed issue strings.
+ */
+export function getPublicConfigDiagnostics(options?: {
+  dbConnected?: boolean | null;
+  dbCheckAttempted?: boolean;
+  mfaKeyDecryptable?: boolean | null;
+}): PublicConfigDiagnostics {
+  const full = getSafeConfigDiagnostics(options);
+  return {
+    database: full.database,
+    sessionSecret: full.sessionSecret,
+    backupEncryptionKey: full.backupEncryptionKey,
+    mfaService: full.mfaService,
+    productionConfiguration: full.productionConfiguration,
+    missingCount: full.missingVariables.length,
+    invalidCount: full.invalidVariables.length,
+    runtime: full.runtime,
   };
 }

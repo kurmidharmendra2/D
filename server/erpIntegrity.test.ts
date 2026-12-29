@@ -613,9 +613,21 @@ function run() {
   );
   assert.equal(isolatedTrace.stockBatches.length, 0, 'Material 360 trace must enforce strict tenant isolation');
 
-  // 14. Enterprise Platform Upgrade checks (20 integrations across 7 groups A–G, 20 bulk masters, E-Way validator, GRN A-E gate)
+  // 14. Enterprise Platform Upgrade checks (25 integrations across 7 groups A–G, 20 bulk masters, E-Way validator, GRN A-E gate)
   assert.equal(INTEGRATION_GROUPS.length, 7, 'Integration Hub must organize connectors into exactly 7 groups (A–G)');
-  assert.equal(INTEGRATION_CATALOG.length, 20, 'Integration Management Hub must cover 20 registered connectors across groups A–G');
+  assert.equal(INTEGRATION_CATALOG.length, 25, 'Integration Management Hub must cover 25 registered connectors across groups A–G');
+  for (const requiredId of [
+    'ENTERPRISE_EMAIL_SECURITY',
+    'WEIGHING_BALANCE_SERIAL',
+    'LIMS_INSTRUMENT_BRIDGE',
+    'SHOPIFY_SYNC',
+    'QUICKBOOKS_SYNC',
+  ]) {
+    assert.ok(
+      INTEGRATION_CATALOG.some((c) => c.id === requiredId),
+      `Expected ${requiredId} to be registered in INTEGRATION_CATALOG`
+    );
+  }
   assert.equal(BULK_MASTER_CATALOG.length, 20, 'Bulk Master Hub must cover exactly 20 master datasets');
 
   const ewayBad = validateEwayBillFields({
@@ -690,7 +702,11 @@ function run() {
   assert.equal(barcodeB.length, 0, 'Org B barcode ops must never leak Org A records');
 
   // 16. Module 12 — Super-Super Admin Root Control Centre
-  assert.equal(ROOT_CONTROL_SECTIONS.length, 16, 'Module 12 must define all 16 control centre sections');
+  assert.equal(ROOT_CONTROL_SECTIONS.length, 17, 'Module 12 must define all 17 control centre sections');
+  assert.ok(
+    ROOT_CONTROL_SECTIONS.some((s) => s.id === 'guest_demo_approvals'),
+    'Module 12 must include Guest Demo Approvals section'
+  );
   assert.equal(ADMIN_AUTHORITY_HIERARCHY.length, 7, 'Authority hierarchy must define all 7 tiers');
   assert.equal(ADMIN_AUTHORITY_HIERARCHY[0].id, 'SUPER_SUPER_ADMIN', 'Rank 1 must be SUPER_SUPER_ADMIN');
   assert.equal(ADMIN_AUTHORITY_HIERARCHY[0].protectedFromSubordinates, true, 'Root tier must be protected');

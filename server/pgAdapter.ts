@@ -4,6 +4,7 @@ import path from 'node:path';
 import Decimal from 'decimal.js';
 import pg from 'pg';
 import { loadAndValidateEnv, validateDatabaseUrl, type DatabaseUrlDiagnostics } from './envConfig.ts';
+import { redactSecrets } from './secretRedactor.ts';
 
 const { Pool } = pg;
 
@@ -134,13 +135,7 @@ export function getLastPostgresDiagnostic(): PgErrorDiagnostic | undefined {
 }
 
 function sanitizePgText(input: string): string {
-  return input
-    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DATABASE_URL]')
-    .replace(/password\s*[=:]\s*[^\s&;,'"]+/gi, 'password=[REDACTED]')
-    .replace(/user(?:name)?\s*[=:]\s*[^\s&;,'"]+/gi, 'user=[REDACTED]')
-    .replace(/bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED_JWT]')
-    .slice(0, 320);
+  return redactSecrets(input, { maxLength: 320 });
 }
 
 function sanitizePgError(err: unknown): string {
