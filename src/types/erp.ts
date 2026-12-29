@@ -6,6 +6,7 @@ import type {
   BulkMasterImportLog,
   EwayBillRecord,
   GrnChecklistRecord,
+  IntegrationAdminDelegation,
   IntegrationAuditLog,
   IntegrationCatalogEntry,
   IntegrationServiceConfig,
@@ -2376,6 +2377,7 @@ export interface ErpDatabaseState {
   scadaReadings?: ScadaReadingEntry[];
   integrationConfigs?: IntegrationServiceConfig[];
   integrationLogs?: IntegrationAuditLog[];
+  integrationDelegations?: IntegrationAdminDelegation[];
   obycAccountRules?: ObycAccountRule[];
   materialDocuments?: MaterialDocumentEntry[];
   poHistory?: PoHistoryEntry[];

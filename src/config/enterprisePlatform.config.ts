@@ -50,41 +50,69 @@ export const INTEGRATION_CATALOG: IntegrationCatalogEntry[] = [
     id: 'DATABASE_SERVICES',
     groupId: 'CORE_PLATFORM',
     category: 'Database Services',
-    name: 'Primary ERP Atomic Database & Replication',
-    description: 'Server-side authoritative ERP persistence with atomic temp-rename writes.',
+    name: 'Centralized ERP Database & Replication',
+    description: 'Authoritative PostgreSQL / atomic ERP persistence with health checks and retention settings.',
     supportsHttpProbe: false,
-    defaultEndpointHint: 'Local Server Atomic Store',
-    credentialFields: [],
+    defaultEndpointHint: 'Primary ERP Database Store',
+    credentialFields: [
+      { key: 'storageMode', label: 'Storage Mode (PostgreSQL / Atomic Local)', placeholder: 'Auto-detected by server' },
+      { key: 'poolMax', label: 'Max Pool Connections', placeholder: '10' },
+      { key: 'maintenanceWindow', label: 'Maintenance Window (UTC)', placeholder: '02:00-03:00' },
+    ],
   },
   {
     id: 'AUTH_SERVICES',
     groupId: 'CORE_PLATFORM',
     category: 'Authentication Services',
     name: 'Enterprise Password & RBAC Session Guard',
-    description: 'Server-side scrypt/bcrypt verification, 3-hour lockout, and HMAC Bearer tokens.',
+    description: 'Server-side password hashing, lockout protection, MFA policies, and signed session tokens.',
     supportsHttpProbe: false,
     defaultEndpointHint: 'Built-in Server Auth',
-    credentialFields: [],
+    credentialFields: [
+      { key: 'sessionTtlHours', label: 'Session Timeout (Hours)', placeholder: '12' },
+      { key: 'maxFailedAttempts', label: 'Lockout Failed Attempts', placeholder: '5' },
+    ],
   },
   {
     id: 'BACKUP_SERVICES',
     groupId: 'CORE_PLATFORM',
     category: 'Backup Services',
-    name: 'Rolling Atomic Snapshot Backup Service',
-    description: 'Automated previous-state backup verification on every atomic persistence write.',
+    name: 'Rolling Backups & Snapshot Retention',
+    description: 'Automated previous-state backup verification and configurable retention policies.',
     supportsHttpProbe: false,
-    defaultEndpointHint: 'Built-in Rolling Snapshot',
-    credentialFields: [],
+    defaultEndpointHint: 'Built-in Rolling Backup',
+    credentialFields: [
+      { key: 'scheduleCron', label: 'Backup Frequency', placeholder: 'Every write + daily 02:00' },
+      { key: 'retentionDays', label: 'Retention Period (Days)', placeholder: '90' },
+      { key: 'offsitePrefix', label: 'Off-site Archive Prefix', placeholder: 'backups/erp/' },
+    ],
+  },
+  {
+    id: 'ENTERPRISE_EMAIL_SECURITY',
+    groupId: 'CORE_PLATFORM',
+    category: 'Enterprise Email & Security',
+    name: 'Enterprise Email & Security Gateway',
+    description: 'SPF/DKIM/DMARC domain enforcement, attachment scanning policy, TLS relay, and sender allow-list rules.',
+    supportsHttpProbe: true,
+    defaultEndpointHint: 'https://mail-security.example.com/health',
+    credentialFields: [
+      { key: 'allowedDomain', label: 'Verified Organisation Domain', placeholder: 'company.com' },
+      { key: 'tlsPolicy', label: 'TLS Policy (STRICT / STARTTLS)', placeholder: 'STRICT' },
+      { key: 'dmarcPolicy', label: 'DMARC Mode (reject / quarantine)', placeholder: 'quarantine' },
+      { key: 'maxAttachmentMb', label: 'Max Attachment Size (MB)', placeholder: '25' },
+      { key: 'apiKey', label: 'Gateway API Key / Signing Secret', secret: true },
+    ],
   },
   {
     id: 'CLOUD_STORAGE',
     groupId: 'CORE_PLATFORM',
     category: 'Cloud Storage',
-    name: 'Google Cloud Storage / AWS S3',
-    description: 'Off-site encrypted object storage for EDMS SOPs, CoAs, and GRN attachments.',
+    name: 'External Cloud Object Storage (GCS / S3)',
+    description: 'Off-site encrypted object storage for EDMS SOPs, CoAs, email attachments, and GRN documents.',
     supportsHttpProbe: true,
     defaultEndpointHint: 'https://storage.googleapis.com',
     credentialFields: [
+      { key: 'provider', label: 'Provider (GCS / S3 / Azure Blob)', placeholder: 'GCS' },
       { key: 'bucket', label: 'Bucket Name', placeholder: 'erp-docs-prod' },
       { key: 'region', label: 'Region', placeholder: 'asia-south1' },
       { key: 'apiKey', label: 'Access Key / Service Token', secret: true },
@@ -95,11 +123,17 @@ export const INTEGRATION_CATALOG: IntegrationCatalogEntry[] = [
     id: 'AI_SERVICES',
     groupId: 'AI_AUTOMATION',
     category: 'AI Services',
-    name: 'Gemini AI Enterprise Assistant (Sahayak)',
-    description: 'Context-aware RBAC copilot with strict non-approval governance guardrails.',
+    name: 'AI Enterprise Assistant "Sahayak" & TTS',
+    description: 'Role-aware enterprise copilot with text-to-speech playback and strict non-approval governance guardrails.',
     supportsHttpProbe: false,
     defaultEndpointHint: 'Server GEMINI_API_KEY',
-    credentialFields: [],
+    credentialFields: [
+      { key: 'modelAlias', label: 'Assistant Model Profile', placeholder: 'gemini-2.5-flash' },
+      { key: 'ttsEnabled', label: 'TTS Voice Playback (true / false)', placeholder: 'true' },
+      { key: 'ttsVoice', label: 'TTS Voice Name / Locale', placeholder: 'en-IN / Kore' },
+      { key: 'maxPromptChars', label: 'Max Prompt Length (Chars)', placeholder: '4000' },
+      { key: 'apiKey', label: 'Override AI Provider Key (Optional)', secret: true },
+    ],
     envKeyHint: 'GEMINI_API_KEY',
   },
   {
@@ -120,11 +154,47 @@ export const INTEGRATION_CATALOG: IntegrationCatalogEntry[] = [
     id: 'BARCODE_QR_SERVICE',
     groupId: 'HARDWARE_PLANT',
     category: 'Barcode & QR Services',
-    name: 'In-App QR / Barcode & Thermal Printer Engine',
-    description: 'Client-side SVG QR generation, ZPL/ESC-POS raw print, and HID wedge scanning.',
+    name: 'QR / Barcode Scanners (Camera & HID Wedge)',
+    description: 'Camera scanning, USB/Bluetooth HID keyboard wedge capture, SVG QR generation, and ZPL/ESC-POS thermal printing.',
     supportsHttpProbe: false,
-    defaultEndpointHint: 'Built-in Local Engine',
-    credentialFields: [],
+    defaultEndpointHint: 'Built-in Camera & HID Wedge Engine',
+    credentialFields: [
+      { key: 'scanMode', label: 'Default Mode (CAMERA / HID_WEDGE / BOTH)', placeholder: 'BOTH' },
+      { key: 'cameraFacing', label: 'Camera Facing (environment / user)', placeholder: 'environment' },
+      { key: 'wedgeTerminator', label: 'HID Wedge Suffix (ENTER / TAB)', placeholder: 'ENTER' },
+      { key: 'printFormat', label: 'Label Print Format (ZPL / SVG / ESC_POS)', placeholder: 'ZPL' },
+    ],
+  },
+  {
+    id: 'WEIGHING_BALANCE_SERIAL',
+    groupId: 'HARDWARE_PLANT',
+    category: 'Weighing Balance Capture',
+    name: 'Weighing Balance Capture (Web Serial & Manual)',
+    description: 'Direct RS-232/USB Web Serial weight capture for dispensing booths with governed manual entry fallback.',
+    supportsHttpProbe: false,
+    defaultEndpointHint: 'Web Serial API / Manual Mode',
+    credentialFields: [
+      { key: 'captureMode', label: 'Mode (WEB_SERIAL / MANUAL / HYBRID)', placeholder: 'HYBRID' },
+      { key: 'baudRate', label: 'Serial Baud Rate', placeholder: '9600' },
+      { key: 'dataBits', label: 'Data Bits / Parity', placeholder: '8N1' },
+      { key: 'stabilityToleranceG', label: 'Stability Tolerance (g)', placeholder: '0.01' },
+      { key: 'requireSupervisorOnManual', label: 'Manual Override Approval (true / false)', placeholder: 'true' },
+    ],
+  },
+  {
+    id: 'LIMS_INSTRUMENT_BRIDGE',
+    groupId: 'HARDWARE_PLANT',
+    category: 'LIMS Instrument Interfaces',
+    name: 'LIMS Direct Instrument Interfaces',
+    description: 'Direct data acquisition bridge for HPLC, GC, UV-Vis, dissolution, and Karl Fischer QC lab instruments.',
+    supportsHttpProbe: true,
+    defaultEndpointHint: 'https://lims-bridge.example.com/health',
+    credentialFields: [
+      { key: 'protocol', label: 'Interface Protocol (REST / ASTM / HL7 / FILE_WATCH)', placeholder: 'REST' },
+      { key: 'instrumentGroup', label: 'Instrument Group / Lab Block', placeholder: 'QC-LAB-01' },
+      { key: 'checksumVerification', label: 'Checksum Verification (true / false)', placeholder: 'true' },
+      { key: 'apiKey', label: 'Instrument Bridge API Token', secret: true },
+    ],
   },
   {
     id: 'SCADA_IIOT',
@@ -302,7 +372,52 @@ export const INTEGRATION_CATALOG: IntegrationCatalogEntry[] = [
       { key: 'apiKey', label: 'Bridge Auth Token', secret: true },
     ],
   },
+  {
+    id: 'SHOPIFY_SYNC',
+    groupId: 'EXTERNAL_ERP',
+    category: 'E-Commerce Sync',
+    name: 'Shopify Store Sync',
+    description: 'Two-way sync for products, inventory levels, sales orders, and fulfillment statuses with Shopify.',
+    supportsHttpProbe: true,
+    defaultEndpointHint: 'https://your-store.myshopify.com/admin/api/2025-01/shop.json',
+    credentialFields: [
+      { key: 'shopDomain', label: 'Shopify Store Domain', placeholder: 'your-store.myshopify.com' },
+      { key: 'apiVersion', label: 'API Version', placeholder: '2025-01' },
+      { key: 'syncIntervalMin', label: 'Sync Interval (Minutes)', placeholder: '15' },
+      { key: 'apiKey', label: 'Admin API Access Token', secret: true },
+    ],
+  },
+  {
+    id: 'QUICKBOOKS_SYNC',
+    groupId: 'EXTERNAL_ERP',
+    category: 'Accounting Sync',
+    name: 'QuickBooks Online Sync',
+    description: 'Export invoices, bills, vendor payments, and chart-of-accounts entries to QuickBooks Online.',
+    supportsHttpProbe: true,
+    defaultEndpointHint: 'https://quickbooks.api.intuit.com/v3/company',
+    credentialFields: [
+      { key: 'realmId', label: 'Company ID (Realm ID)', placeholder: '1234567890' },
+      { key: 'environment', label: 'Environment (sandbox / production)', placeholder: 'production' },
+      { key: 'clientId', label: 'OAuth Client ID' },
+      { key: 'apiKey', label: 'OAuth Client Secret / Refresh Token', secret: true },
+    ],
+  },
 ];
+
+export interface IntegrationDelegationRights {
+  canView: boolean;
+  canConfigure: boolean;
+  canTest: boolean;
+}
+
+export interface IntegrationAdminDelegation {
+  userId: string;
+  organisation_id: string;
+  servicePermissions: Record<string, IntegrationDelegationRights>;
+  grantedByUserId: string;
+  grantedByName: string;
+  updatedAt: string;
+}
 
 export interface IntegrationServiceConfig {
   serviceId: string;
@@ -327,7 +442,7 @@ export interface IntegrationServiceConfig {
 export interface IntegrationAuditLog {
   id: string;
   serviceId: string;
-  action: 'CONFIG_UPDATE' | 'ENABLE' | 'DISABLE' | 'TEST_CONNECTION' | 'ERROR';
+  action: 'CONFIG_UPDATE' | 'ENABLE' | 'DISABLE' | 'TEST_CONNECTION' | 'ERROR' | 'DELEGATION_UPDATE';
   status: IntegrationStatus;
   message: string;
   actorUserId: string;

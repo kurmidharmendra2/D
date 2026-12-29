@@ -158,6 +158,7 @@ export function createEmptyProductionState(): ErpDatabaseState {
     payslips: [],
     exitClearances: [],
     e2eTraces: [],
+    integrationDelegations: [],
   };
 }
 
@@ -334,6 +335,28 @@ export function mergeConcurrentErpStates(
     return Array.from(map.values()).sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
   })();
 
+  const mergedIntegrationDelegations = (() => {
+    const map = new Map<string, NonNullable<ErpDatabaseState['integrationDelegations']>[number]>();
+    for (const d of remote.integrationDelegations ?? []) {
+      if (d?.userId) map.set(`${d.organisation_id}:${d.userId}`, d);
+    }
+    for (const inc of incoming.integrationDelegations ?? []) {
+      if (!inc?.userId) continue;
+      const key = `${inc.organisation_id}:${inc.userId}`;
+      const prev = map.get(key);
+      if (!prev) {
+        map.set(key, inc);
+        continue;
+      }
+      const pMs = Date.parse(prev.updatedAt || '');
+      const iMs = Date.parse(inc.updatedAt || '');
+      if (!Number.isFinite(pMs) || (Number.isFinite(iMs) && iMs >= pMs)) {
+        map.set(key, inc);
+      }
+    }
+    return Array.from(map.values());
+  })();
+
   return {
     ...incoming,
     organisations: finalOrganisations,
@@ -343,6 +366,7 @@ export function mergeConcurrentErpStates(
     auditLogs: mergedAuditLogs,
     revokedSessionIds: mergedRevoked,
     activeSessions: Array.from(sessionMap.values()).slice(0, 200),
+    integrationDelegations: mergedIntegrationDelegations,
   };
 }
 
@@ -1059,6 +1083,7 @@ function ensureArrayFields(db: ErpDatabaseState): ErpDatabaseState {
   return {
     ...db,
     guestDemoRequests: Array.isArray(db.guestDemoRequests) ? db.guestDemoRequests : [],
+    integrationDelegations: Array.isArray(db.integrationDelegations) ? db.integrationDelegations : [],
     passwordResetTickets: Array.isArray(db.passwordResetTickets) ? db.passwordResetTickets : [],
     trainingRecords: Array.isArray(db.trainingRecords) ? db.trainingRecords : [],
     roleMatrices: db.roleMatrices && typeof db.roleMatrices === 'object' ? db.roleMatrices : {},

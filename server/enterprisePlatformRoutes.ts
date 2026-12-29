@@ -12,8 +12,10 @@ import {
   type EwayBillRecord,
   type GrnChecklistItem,
   type GrnChecklistRecord,
+  type IntegrationAdminDelegation,
   type IntegrationAuditLog,
   type IntegrationCatalogEntry,
+  type IntegrationDelegationRights,
   type IntegrationGroupId,
   type IntegrationServiceConfig,
   type IntegrationStatus,
@@ -47,6 +49,7 @@ import {
   appendServerAudit,
   checkUserPrivilege,
   getErpStoreSync,
+  getPersistenceStatus,
   getStoreBackupMeta,
   isSuperSuperAdmin,
   saveErpStore,
@@ -962,103 +965,169 @@ export function mountEnterprisePlatformRoutes(
   });
 
   // ===========================================================================
-  // 4. SUPER-SUPER ADMIN CENTRALIZED INTEGRATION MANAGEMENT HUB
+  // 4. SUPER-SUPER ADMIN CENTRALIZED INTEGRATION MANAGEMENT & DELEGATION HUB
   // ===========================================================================
+  const isStandardAdminUser = (u: ErpUser): boolean =>
+    !u.isGuest &&
+    !u.isSuperDeveloper &&
+    u.status === 'ACTIVE' &&
+    (Boolean(u.isSuperAdmin) || u.roleTemplate === 'SUPER_ADMIN');
+
+  const getIntegrationAccess = (
+    actor: ErpUser,
+    db: ErpDatabaseState,
+    serviceId: string
+  ): IntegrationDelegationRights & { isRoot: boolean } => {
+    if (isSuperSuperAdmin(actor)) {
+      return { canView: true, canConfigure: true, canTest: true, isRoot: true };
+    }
+    if (!isStandardAdminUser(actor)) {
+      return { canView: false, canConfigure: false, canTest: false, isRoot: false };
+    }
+    const delegation = (db.integrationDelegations ?? []).find(
+      (d) => d.userId === actor.id && d.organisation_id === actor.organisation_id
+    );
+    const perm = delegation?.servicePermissions?.[serviceId];
+    return {
+      canView: Boolean(perm?.canView || perm?.canConfigure || perm?.canTest),
+      canConfigure: Boolean(perm?.canConfigure),
+      canTest: Boolean(perm?.canTest),
+      isRoot: false,
+    };
+  };
+
+  const getAllCatalogEntries = (db: ErpDatabaseState): IntegrationCatalogEntry[] => [
+    ...INTEGRATION_CATALOG,
+    ...(db.customIntegrations ?? []),
+  ];
+
+  const buildLocalServiceSnapshot = (
+    cat: IntegrationCatalogEntry,
+    existing: IntegrationServiceConfig | undefined,
+    backup: ReturnType<typeof getStoreBackupMeta>,
+    persistence: ReturnType<typeof getPersistenceStatus>,
+    geminiConfigured: boolean
+  ): IntegrationServiceConfig => {
+    const base: IntegrationServiceConfig = existing
+      ? sanitizeIntegrationForClient(existing)
+      : {
+          serviceId: cat.id,
+          enabled: cat.id === 'AI_SERVICES' ? geminiConfigured : true,
+          endpointUrl: '',
+          webhookUrl: '',
+          timeoutMs: cat.id === 'AI_SERVICES' ? 15000 : 5000,
+          retryCount: 1,
+          nonSecretParams: {},
+          hasSecret: false,
+          status: 'NOT_CONFIGURED',
+        };
+    const nowIso = new Date().toISOString();
+    if (cat.id === 'DATABASE_SERVICES') {
+      const isPg = persistence.mode === 'SUPABASE_POSTGRESQL';
+      return {
+        ...base,
+        endpointUrl: base.endpointUrl || (isPg ? 'PostgreSQL Primary Store' : 'Local Atomic Store'),
+        status: persistence.lastLoadError
+          ? 'ERROR'
+          : isPg || backup.primaryExists
+          ? 'CONNECTED'
+          : 'PENDING_VERIFICATION',
+        lastMessage:
+          persistence.lastLoadError ||
+          (isPg
+            ? `PostgreSQL active (version ${persistence.pgVersion}).`
+            : backup.backupExists
+            ? 'Atomic primary store and rolling backup verified.'
+            : 'Primary store active; rolling backup awaiting next write.'),
+        lastTestedAt: base.lastTestedAt || nowIso,
+      };
+    }
+    if (cat.id === 'BACKUP_SERVICES') {
+      return {
+        ...base,
+        endpointUrl: base.endpointUrl || 'Rolling Snapshot Backup Engine',
+        status: backup.backupExists ? 'CONNECTED' : 'PENDING_VERIFICATION',
+        lastMessage: backup.backupExists
+          ? 'Rolling backup snapshot verified on server storage.'
+          : 'Awaiting first automated backup snapshot write.',
+        lastTestedAt: base.lastTestedAt || nowIso,
+      };
+    }
+    if (cat.id === 'AUTH_SERVICES') {
+      return {
+        ...base,
+        endpointUrl: base.endpointUrl || cat.defaultEndpointHint,
+        status: 'CONNECTED',
+        lastMessage: 'Server-side password guard, lockout & session signing active.',
+        lastTestedAt: base.lastTestedAt || nowIso,
+      };
+    }
+    if (cat.id === 'BARCODE_QR_SERVICE') {
+      return {
+        ...base,
+        endpointUrl: base.endpointUrl || cat.defaultEndpointHint,
+        status: base.enabled ? 'CONNECTED' : 'DISCONNECTED',
+        lastMessage: base.enabled
+          ? `Ready (${base.nonSecretParams?.scanMode || 'BOTH'} mode: Camera & HID Wedge).`
+          : 'Disabled by administrator.',
+        lastTestedAt: base.lastTestedAt || nowIso,
+      };
+    }
+    if (cat.id === 'WEIGHING_BALANCE_SERIAL') {
+      return {
+        ...base,
+        endpointUrl: base.endpointUrl || cat.defaultEndpointHint,
+        status: base.enabled ? 'CONNECTED' : 'DISCONNECTED',
+        lastMessage: base.enabled
+          ? `Ready (${base.nonSecretParams?.captureMode || 'HYBRID'} mode: Web Serial & Manual).`
+          : 'Disabled by administrator.',
+        lastTestedAt: base.lastTestedAt || nowIso,
+      };
+    }
+    if (cat.id === 'AI_SERVICES') {
+      const hasAnyKey = geminiConfigured || Boolean(base.hasSecret);
+      return {
+        ...base,
+        enabled: existing ? existing.enabled : geminiConfigured,
+        endpointUrl: base.endpointUrl || 'Server GEMINI_API_KEY',
+        hasSecret: hasAnyKey,
+        status: hasAnyKey ? (existing?.status === 'CONNECTED' ? 'CONNECTED' : 'PENDING_VERIFICATION') : 'NOT_CONFIGURED',
+        lastMessage: hasAnyKey
+          ? `Sahayak & TTS ready (${base.nonSecretParams?.modelAlias || 'default profile'}).`
+          : 'GEMINI_API_KEY is not configured in server secrets.',
+      };
+    }
+    return {
+      ...base,
+      lastMessage: base.lastMessage || 'Not configured — enter settings & credentials, then run Test Connection.',
+    };
+  };
+
   router.get('/admin/integrations/registry', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
-    if (!isSuperSuperAdmin(actor)) {
-      res.status(403).json({ ok: false, error: 'Integration Management Dashboard is restricted to Super-Super Admin.' });
+    const isRoot = isSuperSuperAdmin(actor);
+    if (!isRoot && !isStandardAdminUser(actor)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Integration Management is restricted to Super-Super Admin and delegated standard Admins.',
+      });
       return;
     }
     const db = getErpStoreSync();
     const saved = db.integrationConfigs ?? [];
     const backup = getStoreBackupMeta();
+    const persistence = getPersistenceStatus();
     const geminiConfigured = Boolean((process.env.GEMINI_API_KEY || '').trim());
 
-    const allCatalog: IntegrationCatalogEntry[] = [
-      ...INTEGRATION_CATALOG,
-      ...(db.customIntegrations ?? []),
-    ];
-    const items = allCatalog.map((cat) => {
-      const existing = saved.find((s) => s.serviceId === cat.id);
-      if (cat.id === 'DATABASE_SERVICES') {
-        return {
-          catalog: cat,
-          config: {
-            serviceId: cat.id,
-            enabled: true,
-            endpointUrl: 'Local Atomic Store',
-            webhookUrl: '',
-            timeoutMs: 0,
-            retryCount: 0,
-            nonSecretParams: {},
-            hasSecret: false,
-            status: (backup.primaryExists ? 'CONNECTED' : 'PENDING_VERIFICATION') as IntegrationStatus,
-            lastMessage: backup.backupExists
-              ? 'Primary store and rolling backup snapshot verified.'
-              : 'Primary store active; rolling backup pending next write.',
-            lastTestedAt: new Date().toISOString(),
-          },
-        };
-      }
-      if (cat.id === 'BACKUP_SERVICES') {
-        return {
-          catalog: cat,
-          config: {
-            serviceId: cat.id,
-            enabled: true,
-            endpointUrl: 'Rolling Backup Snapshot',
-            webhookUrl: '',
-            timeoutMs: 0,
-            retryCount: 0,
-            nonSecretParams: {},
-            hasSecret: false,
-            status: (backup.backupExists ? 'CONNECTED' : 'PENDING_VERIFICATION') as IntegrationStatus,
-            lastMessage: backup.backupExists ? 'Rolling backup verified on disk.' : 'Awaiting first backup write.',
-            lastTestedAt: new Date().toISOString(),
-          },
-        };
-      }
-      if (cat.id === 'AUTH_SERVICES' || cat.id === 'BARCODE_QR_SERVICE') {
-        return {
-          catalog: cat,
-          config: {
-            serviceId: cat.id,
-            enabled: true,
-            endpointUrl: cat.defaultEndpointHint,
-            webhookUrl: '',
-            timeoutMs: 0,
-            retryCount: 0,
-            nonSecretParams: {},
-            hasSecret: false,
-            status: 'CONNECTED' as IntegrationStatus,
-            lastMessage: 'Built-in server/client service active.',
-            lastTestedAt: new Date().toISOString(),
-          },
-        };
-      }
-      if (cat.id === 'AI_SERVICES') {
-        return {
-          catalog: cat,
-          config: {
-            serviceId: cat.id,
-            enabled: geminiConfigured,
-            endpointUrl: 'Server GEMINI_API_KEY',
-            webhookUrl: '',
-            timeoutMs: 15000,
-            retryCount: 1,
-            nonSecretParams: {},
-            hasSecret: geminiConfigured,
-            status: (geminiConfigured ? 'PENDING_VERIFICATION' : 'NOT_CONFIGURED') as IntegrationStatus,
-            lastMessage: geminiConfigured
-              ? 'Environment key detected; run live AI prompt to verify.'
-              : 'GEMINI_API_KEY is not configured in server secrets.',
-          },
-        };
-      }
-      return {
-        catalog: cat,
-        config: existing
+    const allCatalog = getAllCatalogEntries(db);
+    const items = allCatalog
+      .map((cat) => {
+        const access = getIntegrationAccess(actor, db, cat.id);
+        if (!access.canView) return null;
+        const existing = saved.find((s) => s.serviceId === cat.id);
+        const config = !cat.supportsHttpProbe
+          ? buildLocalServiceSnapshot(cat, existing, backup, persistence, geminiConfigured)
+          : existing
           ? sanitizeIntegrationForClient(existing)
           : {
               serviceId: cat.id,
@@ -1071,35 +1140,233 @@ export function mountEnterprisePlatformRoutes(
               hasSecret: false,
               status: 'NOT_CONFIGURED' as IntegrationStatus,
               lastMessage: 'Not configured — enter endpoint & credentials, then run Test Connection.',
-            },
-      };
-    });
+            };
+        return {
+          catalog: cat,
+          config,
+          access: {
+            canView: access.canView,
+            canConfigure: access.canConfigure,
+            canTest: access.canTest,
+          },
+        };
+      })
+      .filter((row): row is NonNullable<typeof row> => Boolean(row));
+
+    const allowedIds = new Set(items.map((i) => i.catalog.id));
+    const logs = (db.integrationLogs ?? [])
+      .filter((l) => isRoot || allowedIds.has(l.serviceId))
+      .slice(0, 80);
 
     res.json({
       ok: true,
+      isRoot,
+      canManageDelegations: isRoot,
+      hasAnyAccess: items.length > 0,
       items,
-      logs: (db.integrationLogs ?? []).slice(0, 60),
+      logs,
     });
+  });
+
+  // Super-Super Admin ONLY: Inspect eligible standard Admins & their delegated service rights
+  router.get('/admin/integrations/delegations', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isSuperSuperAdmin(actor)) {
+      res.status(403).json({ ok: false, error: 'Only Super-Super Admin can manage integration permission grants.' });
+      return;
+    }
+    const db = getErpStoreSync();
+    const delegations = db.integrationDelegations ?? [];
+    const eligibleAdmins = db.users
+      .filter((u) => isStandardAdminUser(u))
+      .map((u) => {
+        const record = delegations.find(
+          (d) => d.userId === u.id && d.organisation_id === u.organisation_id
+        );
+        return {
+          userId: u.id,
+          name: u.name,
+          email: u.email,
+          organisation_id: u.organisation_id,
+          roleTitle: u.roleTitle,
+          department: u.department,
+          servicePermissions: record?.servicePermissions ?? {},
+          grantedByName: record?.grantedByName || '',
+          updatedAt: record?.updatedAt || '',
+        };
+      });
+
+    const catalogSummary = getAllCatalogEntries(db).map((c) => ({
+      id: c.id,
+      name: c.name,
+      category: c.category,
+      groupId: c.groupId || 'EXTERNAL_ERP',
+    }));
+
+    res.json({
+      ok: true,
+      admins: eligibleAdmins,
+      catalog: catalogSummary,
+    });
+  });
+
+  // Super-Super Admin ONLY: Grant/update per-service configuration rights EXCLUSIVELY for a standard Admin
+  router.put('/admin/integrations/delegations/:userId', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isSuperSuperAdmin(actor)) {
+      res.status(403).json({ ok: false, error: 'Only Super-Super Admin can grant or modify integration permissions.' });
+      return;
+    }
+    const db = getErpStoreSync();
+    const target = db.users.find((u) => u.id === req.params.userId);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'Target user account not found.' });
+      return;
+    }
+    if (!isStandardAdminUser(target)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Integration configuration rights can only be granted exclusively to active standard Admins.',
+      });
+      return;
+    }
+    const rawPerms = req.body?.servicePermissions;
+    if (!rawPerms || typeof rawPerms !== 'object') {
+      res.status(400).json({ ok: false, error: 'servicePermissions map is required.' });
+      return;
+    }
+    const validIds = new Set(getAllCatalogEntries(db).map((c) => c.id));
+    const sanitized: Record<string, IntegrationDelegationRights> = {};
+    for (const [serviceId, val] of Object.entries(rawPerms as Record<string, unknown>)) {
+      if (!validIds.has(serviceId) || !val || typeof val !== 'object') continue;
+      const entry = val as Record<string, unknown>;
+      const canConfigure = Boolean(entry.canConfigure);
+      const canTest = Boolean(entry.canTest);
+      const canView = Boolean(entry.canView) || canConfigure || canTest;
+      if (canView || canConfigure || canTest) {
+        sanitized[serviceId] = { canView, canConfigure, canTest };
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const prev = (db.integrationDelegations ?? []).find(
+      (d) => d.userId === target.id && d.organisation_id === target.organisation_id
+    );
+    const updatedRecord: IntegrationAdminDelegation = {
+      userId: target.id,
+      organisation_id: target.organisation_id,
+      servicePermissions: sanitized,
+      grantedByUserId: actor.id,
+      grantedByName: actor.name,
+      updatedAt: nowIso,
+    };
+    const grantedCount = Object.keys(sanitized).length;
+    const log: IntegrationAuditLog = {
+      id: `ilg-${crypto.randomUUID().slice(0, 8)}`,
+      serviceId: 'DELEGATION_POLICY',
+      action: 'DELEGATION_UPDATE',
+      status: 'CONNECTED',
+      message: `Updated integration permissions for Admin ${target.name} (${grantedCount} service(s) granted).`,
+      actorUserId: actor.id,
+      actorName: actor.name,
+      timestamp: nowIso,
+    };
+    const nextDb: ErpDatabaseState = {
+      ...db,
+      integrationDelegations: [
+        ...(db.integrationDelegations ?? []).filter(
+          (d) => !(d.userId === target.id && d.organisation_id === target.organisation_id)
+        ),
+        updatedRecord,
+      ],
+      integrationLogs: [log, ...(db.integrationLogs ?? [])].slice(0, 200),
+    };
+    nextDb.auditLogs = appendServerAudit(nextDb, actor, target.organisation_id, {
+      module: 'Integration Hub',
+      action: 'UPDATE',
+      recordRef: `DELEGATION:${target.id}`,
+      oldValue: `${Object.keys(prev?.servicePermissions ?? {}).length} service(s)`,
+      newValue: `${grantedCount} service(s) granted to ${target.email}`,
+    });
+    saveErpStore(nextDb);
+    res.json({ ok: true, delegation: updatedRecord });
+  });
+
+  // Super-Super Admin ONLY: Revoke all delegated integration rights from a standard Admin
+  router.delete('/admin/integrations/delegations/:userId', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!isSuperSuperAdmin(actor)) {
+      res.status(403).json({ ok: false, error: 'Only Super-Super Admin can revoke integration permissions.' });
+      return;
+    }
+    const db = getErpStoreSync();
+    const target = db.users.find((u) => u.id === req.params.userId);
+    const prev = (db.integrationDelegations ?? []).find((d) => d.userId === req.params.userId);
+    if (!prev) {
+      res.json({ ok: true, revoked: false });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const log: IntegrationAuditLog = {
+      id: `ilg-${crypto.randomUUID().slice(0, 8)}`,
+      serviceId: 'DELEGATION_POLICY',
+      action: 'DELEGATION_UPDATE',
+      status: 'DISCONNECTED',
+      message: `Revoked all delegated integration rights from ${target?.name || req.params.userId}.`,
+      actorUserId: actor.id,
+      actorName: actor.name,
+      timestamp: nowIso,
+    };
+    const nextDb: ErpDatabaseState = {
+      ...db,
+      integrationDelegations: (db.integrationDelegations ?? []).filter(
+        (d) => d.userId !== req.params.userId
+      ),
+      integrationLogs: [log, ...(db.integrationLogs ?? [])].slice(0, 200),
+    };
+    nextDb.auditLogs = appendServerAudit(nextDb, actor, prev.organisation_id, {
+      module: 'Integration Hub',
+      action: 'DELETE',
+      recordRef: `DELEGATION:${req.params.userId}`,
+      oldValue: `${Object.keys(prev.servicePermissions ?? {}).length} service(s)`,
+      newValue: 'All delegated integration rights revoked',
+    });
+    saveErpStore(nextDb);
+    res.json({ ok: true, revoked: true });
   });
 
   router.put('/admin/integrations/:serviceId/config', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
-    if (!isSuperSuperAdmin(actor)) {
-      res.status(403).json({ ok: false, error: 'Restricted to Super-Super Admin.' });
-      return;
-    }
     const db = getErpStoreSync();
-    const cat = [...INTEGRATION_CATALOG, ...(db.customIntegrations ?? [])].find((c) => c.id === req.params.serviceId);
+    const cat = getAllCatalogEntries(db).find((c) => c.id === req.params.serviceId);
     if (!cat) {
       res.status(404).json({ ok: false, error: 'Unknown integration service.' });
+      return;
+    }
+    const access = getIntegrationAccess(actor, db, cat.id);
+    if (!access.canConfigure) {
+      res.status(403).json({
+        ok: false,
+        error: 'You do not have configuration rights for this service. Request access from Super-Super Admin.',
+      });
       return;
     }
     const existing = (db.integrationConfigs ?? []).find((s) => s.serviceId === cat.id);
     const endpointUrl = String(req.body?.endpointUrl || '').trim();
     const webhookUrl = String(req.body?.webhookUrl || '').trim();
-    if (endpointUrl && !validateProbeUrl(endpointUrl).ok) {
-      res.status(400).json({ ok: false, error: validateProbeUrl(endpointUrl).error });
-      return;
+    if (cat.supportsHttpProbe && endpointUrl) {
+      const check = validateProbeUrl(endpointUrl);
+      if (!check.ok) {
+        res.status(400).json({ ok: false, error: check.error });
+        return;
+      }
+    }
+    if (webhookUrl) {
+      const checkWebhook = validateProbeUrl(webhookUrl);
+      if (!checkWebhook.ok) {
+        res.status(400).json({ ok: false, error: `Webhook URL invalid: ${checkWebhook.error}` });
+        return;
+      }
     }
     const plainSecret = String(req.body?.secretValue || '').trim();
     const encryptedSecret = plainSecret ? encryptSecret(plainSecret) : existing?.encryptedSecret;
@@ -1112,20 +1379,32 @@ export function mountEnterprisePlatformRoutes(
       }
     }
 
-    // Saving credentials NEVER marks a service as CONNECTED — strictly PENDING_VERIFICATION!
+    const enabled = Boolean(req.body?.enabled);
+    const nextStatus: IntegrationStatus = cat.supportsHttpProbe
+      ? endpointUrl
+        ? 'PENDING_VERIFICATION'
+        : 'NOT_CONFIGURED'
+      : enabled
+      ? 'PENDING_VERIFICATION'
+      : 'DISCONNECTED';
+
     const nextCfg: IntegrationServiceConfig = {
       serviceId: cat.id,
-      enabled: Boolean(req.body?.enabled),
+      enabled,
       endpointUrl,
       webhookUrl,
       timeoutMs: Math.max(1500, Math.min(15000, Number(req.body?.timeoutMs) || 5000)),
       retryCount: Math.max(0, Math.min(5, Number(req.body?.retryCount) || 2)),
       nonSecretParams,
       encryptedSecret,
-      status: endpointUrl ? 'PENDING_VERIFICATION' : 'NOT_CONFIGURED',
-      lastMessage: endpointUrl
-        ? 'Configuration saved encrypted on server. Run Test Connection to verify connectivity.'
-        : 'Endpoint URL cleared; status reset to Not Configured.',
+      status: nextStatus,
+      lastMessage: cat.supportsHttpProbe
+        ? endpointUrl
+          ? 'Configuration saved encrypted on server. Run Test Connection to verify connectivity.'
+          : 'Endpoint URL cleared; status reset to Not Configured.'
+        : enabled
+        ? 'Settings saved securely on server. Run Test Connection to verify service status.'
+        : 'Service disabled by administrator.',
       updatedByUserId: actor.id,
       updatedByName: actor.name,
       updatedAt: new Date().toISOString(),
@@ -1159,28 +1438,52 @@ export function mountEnterprisePlatformRoutes(
 
   router.post('/admin/integrations/:serviceId/test', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
-    if (!isSuperSuperAdmin(actor)) {
-      res.status(403).json({ ok: false, error: 'Restricted to Super-Super Admin.' });
-      return;
-    }
     const db = getErpStoreSync();
-    const cat = [...INTEGRATION_CATALOG, ...(db.customIntegrations ?? [])].find((c) => c.id === req.params.serviceId);
+    const cat = getAllCatalogEntries(db).find((c) => c.id === req.params.serviceId);
     if (!cat) {
       res.status(404).json({ ok: false, error: 'Unknown integration service.' });
       return;
     }
-    const existing = (db.integrationConfigs ?? []).find((s) => s.serviceId === cat.id);
-    if (!existing?.endpointUrl) {
-      res.status(400).json({ ok: false, error: 'Configure a valid Endpoint URL before testing connectivity.' });
+    const access = getIntegrationAccess(actor, db, cat.id);
+    if (!access.canTest) {
+      res.status(403).json({
+        ok: false,
+        error: 'You do not have test/diagnostic rights for this service. Request access from Super-Super Admin.',
+      });
       return;
     }
-    const probe = await runHttpProbe(existing.endpointUrl, existing.timeoutMs);
+    const existing = (db.integrationConfigs ?? []).find((s) => s.serviceId === cat.id);
     const nowIso = new Date().toISOString();
+    let probe: { status: IntegrationStatus; message: string };
+    let baseCfg: IntegrationServiceConfig;
+
+    if (!cat.supportsHttpProbe) {
+      const snap = buildLocalServiceSnapshot(
+        cat,
+        existing,
+        getStoreBackupMeta(),
+        getPersistenceStatus(),
+        Boolean((process.env.GEMINI_API_KEY || '').trim())
+      );
+      probe = {
+        status: snap.status,
+        message: snap.lastMessage || 'Built-in service health check completed.',
+      };
+      baseCfg = snap;
+    } else {
+      if (!existing?.endpointUrl) {
+        res.status(400).json({ ok: false, error: 'Configure a valid Endpoint URL before testing connectivity.' });
+        return;
+      }
+      probe = await runHttpProbe(existing.endpointUrl, existing.timeoutMs);
+      baseCfg = existing;
+    }
+
     const updated: IntegrationServiceConfig = {
-      ...existing,
+      ...baseCfg,
       status: probe.status,
       lastTestedAt: nowIso,
-      lastConnectedAt: probe.status === 'CONNECTED' ? nowIso : existing.lastConnectedAt,
+      lastConnectedAt: probe.status === 'CONNECTED' ? nowIso : baseCfg.lastConnectedAt,
       lastMessage: probe.message,
     };
     const log: IntegrationAuditLog = {

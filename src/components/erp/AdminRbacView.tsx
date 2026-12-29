@@ -616,6 +616,17 @@ export const AdminRbacView: React.FC = () => {
                 >
                   Label Template Designer
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('integrations')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                    tab === 'integrations'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Integrations &amp; Services
+                </button>
                 {!isSuperDev && (
                   <button
                     type="button"
@@ -687,17 +698,6 @@ export const AdminRbacView: React.FC = () => {
                   }`}
                 >
                   System Diagnostics
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('integrations')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
-                    tab === 'integrations'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Integrations (20)
                 </button>
               </>
             )}
@@ -2068,8 +2068,8 @@ export const AdminRbacView: React.FC = () => {
       {/* TAB 8B: E-SIGN VERIFICATION REPORT (ADMIN & SUPER-SUPER DEVELOPER) */}
       {isAdminAuthorized && tab === 'esign_report' && <ESignVerificationReportPanel />}
 
-      {/* TAB 9: CENTRALIZED INTEGRATION MANAGEMENT HUB (7 CATEGORIES A–G — SUPER-SUPER DEVELOPER EXCLUSIVE) */}
-      {isSuperDev && tab === 'integrations' && <SuperIntegrationHubPanel />}
+      {/* TAB 9: CENTRALIZED INTEGRATION MANAGEMENT & DELEGATION HUB (SUPER-SUPER ADMIN + DELEGATED ADMINS) */}
+      {(isSuperDev || isAdminAuthorized) && tab === 'integrations' && <SuperIntegrationHubPanel />}
 
       {/* MODAL: DIRECT CREATE USER BY ORGANISATION ADMIN */}
       {showCreateUserModal && (
