@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,6 +26,8 @@ import {
   loadRuntimeStateFromPostgresDetailed,
   PgDiagnosticError,
   saveRuntimeStateToPostgresChecked,
+  type RuntimeStateLoadResult,
+  type RuntimeStateSaveResult,
 } from './pgAdapter.ts';
 import {
   buildCfrPart11AuditMeta,
@@ -70,12 +73,112 @@ export const MAX_FAILED_LOGIN_ATTEMPTS = 3;
 
 let cachedDb: ErpDatabaseState | null = null;
 let cachedDbDir: string | null = null;
-let pendingPgWrite: Promise<boolean> | null = null;
+let pendingPgWrite: Promise<FlushPostgresResult> | null = null;
+let storeWriteSeq = 0;
 let lastPgHydrateAt = 0;
 let lastPgVersion = 0;
 let lastPgLoadError: string | null = null;
 let lastPgSaveError: string | null = null;
+let lastPgSaveConflict = false;
 const cachedSandboxDbs = new Map<DemoIndustryKey, ErpDatabaseState>();
+
+export interface FlushPostgresResult {
+  ok: boolean;
+  skipped?: boolean;
+  conflict?: boolean;
+  code?: string;
+  error?: string;
+  version?: number;
+  currentVersion?: number;
+}
+
+export interface StoreRequestWriteContext {
+  didWrite: boolean;
+  preWriteSnapshot: ErpDatabaseState | null;
+  preWriteSeq: number;
+  preWriteVersion: number;
+  lastWriteSeq: number;
+  writePromise: Promise<FlushPostgresResult> | null;
+}
+
+const storeRequestAls = new AsyncLocalStorage<StoreRequestWriteContext>();
+
+export function runWithStoreRequestContext<T>(fn: () => T): T {
+  const ctx: StoreRequestWriteContext = {
+    didWrite: false,
+    preWriteSnapshot: null,
+    preWriteSeq: storeWriteSeq,
+    preWriteVersion: lastPgVersion,
+    lastWriteSeq: storeWriteSeq,
+    writePromise: null,
+  };
+  return storeRequestAls.run(ctx, fn);
+}
+
+export function getStoreRequestWriteMeta(): StoreRequestWriteContext | null {
+  return storeRequestAls.getStore() ?? null;
+}
+
+export interface RuntimeStatePersistenceBackend {
+  load: (stateKey: string) => Promise<RuntimeStateLoadResult<ErpDatabaseState>>;
+  save: (
+    stateKey: string,
+    payload: ErpDatabaseState,
+    options?: {
+      mergeFn?: (remote: ErpDatabaseState, incoming: ErpDatabaseState) => ErpDatabaseState;
+      expectedVersion?: number;
+    }
+  ) => Promise<RuntimeStateSaveResult<ErpDatabaseState>>;
+}
+
+let testBackendOverride: RuntimeStatePersistenceBackend | null = null;
+
+/**
+ * Registers a deterministic persistence backend for automated tests (blocked in production).
+ */
+export function setRuntimeStateBackendForTests(
+  backend: RuntimeStatePersistenceBackend | null
+): void {
+  const cfg = loadAndValidateEnv();
+  if (cfg.isProduction && backend !== null) {
+    throw new Error('Test persistence backend override is strictly forbidden in production.');
+  }
+  testBackendOverride = backend;
+}
+
+function hasDurableBackendConfigured(): boolean {
+  if (testBackendOverride) return true;
+  return Boolean(loadAndValidateEnv().databaseUrl);
+}
+
+function loadFromActiveBackend(stateKey: string): Promise<RuntimeStateLoadResult<ErpDatabaseState>> {
+  if (testBackendOverride) return testBackendOverride.load(stateKey);
+  return loadRuntimeStateFromPostgresDetailed<ErpDatabaseState>(stateKey);
+}
+
+function saveToActiveBackend(
+  stateKey: string,
+  payload: ErpDatabaseState,
+  options: {
+    mergeFn?: (remote: ErpDatabaseState, incoming: ErpDatabaseState) => ErpDatabaseState;
+    expectedVersion?: number;
+  }
+): Promise<RuntimeStateSaveResult<ErpDatabaseState>> {
+  if (testBackendOverride) return testBackendOverride.save(stateKey, payload, options);
+  return saveRuntimeStateToPostgresChecked<ErpDatabaseState>(stateKey, payload, options);
+}
+
+export function getCurrentStoreVersion(): number {
+  return lastPgVersion;
+}
+
+export function getStoreWriteSeq(): number {
+  return storeWriteSeq;
+}
+
+export function hasPendingPostgresWrite(): boolean {
+  return Boolean(pendingPgWrite);
+}
 
 function ensureStoreDir() {
   const dir = getDataDir();
@@ -384,57 +487,180 @@ export function mergeConcurrentErpStates(
 
 export async function flushPendingPostgresWrites(): Promise<void> {
   if (pendingPgWrite) {
-    await pendingPgWrite.catch(() => false);
+    await pendingPgWrite.catch(() => ({ ok: false }));
     pendingPgWrite = null;
   }
 }
 
-export async function flushPendingPostgresWritesChecked(): Promise<{
-  ok: boolean;
-  skipped?: boolean;
-  error?: string;
-  version?: number;
-}> {
-  const cfg = loadAndValidateEnv();
-  if (!cfg.databaseUrl) {
+export async function flushPendingPostgresWritesChecked(): Promise<FlushPostgresResult> {
+  if (!hasDurableBackendConfigured()) {
     await flushPendingPostgresWrites();
     return { ok: true, skipped: true };
   }
-  if (!pendingPgWrite) {
+  const active = pendingPgWrite;
+  if (!active) {
+    if (lastPgSaveError) {
+      return {
+        ok: false,
+        conflict: lastPgSaveConflict,
+        code: lastPgSaveConflict ? 'STALE_VERSION_CONFLICT' : 'DB_WRITE_FAILED',
+        error: lastPgSaveError,
+      };
+    }
     return { ok: true, version: lastPgVersion };
   }
   try {
-    const saved = await pendingPgWrite;
-    pendingPgWrite = null;
-    if (!saved) {
-      return { ok: false, error: lastPgSaveError || 'Database write returned false.' };
+    const result = await active;
+    if (pendingPgWrite === active) {
+      pendingPgWrite = null;
     }
-    return { ok: true, version: lastPgVersion };
+    return result;
   } catch (err) {
-    pendingPgWrite = null;
+    if (pendingPgWrite === active) {
+      pendingPgWrite = null;
+    }
     const msg = err instanceof Error ? err.message : 'Database write failed.';
     lastPgSaveError = msg;
-    return { ok: false, error: msg };
+    lastPgSaveConflict = false;
+    return { ok: false, code: 'DB_WRITE_FAILED', error: msg };
   }
 }
 
 export function restoreCachedErpStore(prev: ErpDatabaseState): void {
+  storeWriteSeq += 1;
   cachedDb = prev;
   cachedDbDir = getDataDir();
 }
 
+/**
+ * Rolls back in-memory cache ONLY if no newer write has superseded `expectedSeq`.
+ */
+export function restoreCachedErpStoreIfUnchanged(
+  prev: ErpDatabaseState,
+  expectedSeq: number
+): boolean {
+  if (storeWriteSeq !== expectedSeq) {
+    return false;
+  }
+  storeWriteSeq += 1;
+  cachedDb = prev;
+  cachedDbDir = getDataDir();
+  return true;
+}
+
+/**
+ * Reloads the latest state from the durable backend, applies `mutator`, and commits with an
+ * explicit `expectedVersion` check. On `STALE_VERSION_CONFLICT`, reloads and re-applies cleanly
+ * instead of blindly merging or silently dropping records.
+ */
+export async function runVersionedStoreMutation<T>(
+  mutator: (
+    current: ErpDatabaseState
+  ) =>
+    | { nextState: ErpDatabaseState; result: T }
+    | Promise<{ nextState: ErpDatabaseState; result: T }>,
+  options: { maxRetries?: number } = {}
+): Promise<{ ok: true; version: number; state: ErpDatabaseState; result: T }> {
+  const maxRetries = Math.max(1, Math.min(10, options.maxRetries ?? 5));
+  await flushPendingPostgresWrites();
+
+  let attempt = 0;
+  while (attempt < maxRetries) {
+    attempt += 1;
+    let currentState = cachedDb;
+    let expectedVersion = lastPgVersion;
+
+    if (hasDurableBackendConfigured()) {
+      const loaded = await loadFromActiveBackend('primary');
+      if (loaded.status === 'ERROR') {
+        throw new Error(loaded.error || 'Failed to load current ERP state before write.');
+      }
+      if (loaded.status === 'OK' && loaded.found) {
+        currentState = loaded.payload;
+        expectedVersion = loaded.version;
+        cachedDb = loaded.payload;
+        lastPgVersion = loaded.version;
+        lastPgLoadError = null;
+        lastPgHydrateAt = Date.now();
+      } else {
+        expectedVersion = 0;
+      }
+    }
+
+    if (!currentState) {
+      throw new Error('ERP Store not initialized');
+    }
+
+    const workingCopy = structuredClone(currentState);
+    const { nextState, result } = await mutator(workingCopy);
+
+    if (!hasDurableBackendConfigured()) {
+      saveErpStore(nextState);
+      return { ok: true, version: lastPgVersion, state: nextState, result };
+    }
+
+    const mySeq = ++storeWriteSeq;
+    const saved = await saveToActiveBackend('primary', nextState, { expectedVersion });
+    if (saved.ok === true) {
+      lastPgVersion = saved.version;
+      lastPgSaveError = null;
+      lastPgSaveConflict = false;
+      lastPgHydrateAt = Date.now();
+      if (mySeq === storeWriteSeq) {
+        cachedDb = saved.mergedPayload;
+        cachedDbDir = getDataDir();
+      }
+      return { ok: true, version: saved.version, state: saved.mergedPayload, result };
+    } else {
+      const failed = saved as Extract<RuntimeStateSaveResult<ErpDatabaseState>, { ok: false }>;
+      if (failed.conflict && attempt < maxRetries) {
+        if (failed.currentPayload && typeof failed.currentVersion === 'number') {
+          if (mySeq === storeWriteSeq) {
+            cachedDb = failed.currentPayload;
+          }
+          lastPgVersion = failed.currentVersion;
+        }
+        continue;
+      }
+
+      lastPgSaveError = failed.error;
+      lastPgSaveConflict = Boolean(failed.conflict);
+      const err = new Error(failed.error || 'Database commit failed.') as Error & {
+        code?: string;
+        conflict?: boolean;
+        currentVersion?: number;
+      };
+      err.code = failed.conflict ? 'STALE_VERSION_CONFLICT' : 'DB_WRITE_FAILED';
+      err.conflict = Boolean(failed.conflict);
+      err.currentVersion = failed.currentVersion;
+      throw err;
+    }
+  }
+
+  const conflictErr = new Error(
+    `Concurrent update conflict persisted after ${maxRetries} retries. Please retry.`
+  ) as Error & { code?: string; conflict?: boolean };
+  conflictErr.code = 'STALE_VERSION_CONFLICT';
+  conflictErr.conflict = true;
+  throw conflictErr;
+}
+
 export async function refreshStoreFromPostgresIfStale(maxAgeMs = 2000, force = false): Promise<void> {
   const cfg = loadAndValidateEnv();
-  if (!cfg.databaseUrl) return;
+  if (!hasDurableBackendConfigured()) return;
   if (!force && Date.now() - lastPgHydrateAt < maxAgeMs && cachedDb) return;
   await flushPendingPostgresWrites();
-  const result = await loadRuntimeStateFromPostgresDetailed<ErpDatabaseState>('primary');
+  const seqBeforeLoad = storeWriteSeq;
+  const result = await loadFromActiveBackend('primary');
   if (result.status === 'OK' && result.found) {
     const remote = result.payload;
     if (remote && Array.isArray(remote.users) && Array.isArray(remote.organisations)) {
-      const baseState = cfg.localDevStoreAllowed ? createDemoSeedData() : createEmptyProductionState();
-      cachedDb = { ...baseState, ...remote };
-      cachedDbDir = getDataDir();
+      // Never replace a newer in-memory write that arrived while the read was in flight
+      if (storeWriteSeq === seqBeforeLoad) {
+        const baseState = cfg.localDevStoreAllowed ? createDemoSeedData() : createEmptyProductionState();
+        cachedDb = { ...baseState, ...remote };
+        cachedDbDir = getDataDir();
+      }
       lastPgVersion = result.version;
       lastPgLoadError = null;
       lastPgHydrateAt = Date.now();
@@ -513,6 +739,13 @@ export function makeId(prefix: string): string {
 export function resetStoreCacheForTests(): void {
   cachedDb = null;
   cachedDbDir = null;
+  pendingPgWrite = null;
+  storeWriteSeq = 0;
+  lastPgHydrateAt = 0;
+  lastPgVersion = 0;
+  lastPgLoadError = null;
+  lastPgSaveError = null;
+  lastPgSaveConflict = false;
   cachedSandboxDbs.clear();
 }
 
@@ -970,8 +1203,19 @@ export function saveErpStore(db: ErpDatabaseState): void {
   ensureStoreDir();
   const storePath = getStorePath();
   const backupPath = getBackupPath();
+  const reqCtx = storeRequestAls.getStore();
+  if (reqCtx && !reqCtx.didWrite) {
+    reqCtx.preWriteSnapshot = cachedDb ? structuredClone(cachedDb) : null;
+    reqCtx.preWriteSeq = storeWriteSeq;
+    reqCtx.preWriteVersion = lastPgVersion;
+  }
+  const mySeq = ++storeWriteSeq;
   cachedDb = db;
   cachedDbDir = getDataDir();
+  if (reqCtx) {
+    reqCtx.didWrite = true;
+    reqCtx.lastWriteSeq = mySeq;
+  }
   const cfg = loadAndValidateEnv();
   // Persist local JSON ONLY in explicitly permitted local dev/test — NEVER in production or Vercel.
   if (cfg.localDevStoreAllowed) {
@@ -992,32 +1236,67 @@ export function saveErpStore(db: ErpDatabaseState): void {
     }
   }
 
-  if (cfg.databaseUrl) {
+  if (hasDurableBackendConfigured()) {
     // NEVER queue a destructive blind overwrite while initial load failed on an unverified DB connection
     if (lastPgLoadError) {
       lastPgSaveError = lastPgLoadError;
-      pendingPgWrite = Promise.resolve(false);
+      lastPgSaveConflict = false;
+      const failedPromise = Promise.resolve<FlushPostgresResult>({
+        ok: false,
+        code: 'DB_LOAD_ERROR',
+        error: lastPgLoadError,
+      });
+      pendingPgWrite = failedPromise;
+      if (reqCtx) reqCtx.writePromise = failedPromise;
       return;
     }
-    const snapshot = db;
-    const prev = pendingPgWrite ?? Promise.resolve(true);
-    pendingPgWrite = prev
-      .catch(() => false)
-      .then(async () => {
-        const res = await saveRuntimeStateToPostgresChecked('primary', snapshot, {
-          mergeFn: mergeConcurrentErpStates,
-        });
-        if (res.ok) {
+    const snapshot = structuredClone(db);
+    const prev = pendingPgWrite ?? Promise.resolve<FlushPostgresResult>({ ok: true, version: lastPgVersion });
+    const nextWritePromise: Promise<FlushPostgresResult> = prev
+      .catch(
+        (err): FlushPostgresResult => ({
+          ok: false,
+          code: 'DB_WRITE_FAILED',
+          error: err instanceof Error ? err.message : 'Previous queued database write failed.',
+        })
+      )
+      .then(async (prevResult) => {
+        // Carry forward the committed version from the preceding serialized in-process write
+        const expectedVersion =
+          prevResult.ok && typeof prevResult.version === 'number'
+            ? prevResult.version
+            : lastPgVersion;
+        const res = await saveToActiveBackend('primary', snapshot, { expectedVersion });
+        if (res.ok === true) {
           lastPgVersion = res.version;
           lastPgSaveError = null;
-          cachedDb = res.mergedPayload;
+          lastPgSaveConflict = false;
+          // CRITICAL: Never let an older finished save overwrite newer in-memory state
+          if (mySeq === storeWriteSeq) {
+            cachedDb = res.mergedPayload;
+          }
           lastPgHydrateAt = Date.now();
-          return true;
+          return { ok: true, version: res.version };
         } else {
-          lastPgSaveError = ('error' in res && res.error) || 'PostgreSQL write failed.';
-          return false;
+          const failed = res as Extract<RuntimeStateSaveResult<ErpDatabaseState>, { ok: false }>;
+          lastPgSaveError = failed.error || 'PostgreSQL write failed.';
+          lastPgSaveConflict = Boolean(failed.conflict);
+          if (failed.conflict && typeof failed.currentVersion === 'number') {
+            lastPgVersion = failed.currentVersion;
+          }
+          return {
+            ok: false,
+            conflict: Boolean(failed.conflict),
+            code: failed.conflict ? 'STALE_VERSION_CONFLICT' : 'DB_WRITE_FAILED',
+            error: lastPgSaveError,
+            currentVersion: failed.currentVersion,
+          };
         }
       });
+    pendingPgWrite = nextWritePromise;
+    if (reqCtx) {
+      reqCtx.writePromise = nextWritePromise;
+    }
     lastPgHydrateAt = Date.now();
   }
 }

@@ -6,9 +6,12 @@ import { createErpRouter } from './erpRoutes.ts';
 import {
   flushPendingPostgresWrites,
   getPersistenceStatus,
+  getStoreRequestWriteMeta,
   initializeErpStore,
   parseCookiesHeader,
   refreshStoreFromPostgresIfStale,
+  restoreCachedErpStoreIfUnchanged,
+  runWithStoreRequestContext,
   SESSION_COOKIE_NAME,
   verifySessionToken,
 } from './erpStore.ts';
@@ -20,6 +23,7 @@ import {
 } from './pgAdapter.ts';
 import {
   installJsonResponseNormalizer,
+  resolveRequestId,
   sendApiError,
   sendClassifiedApiError,
 } from './apiResponse.ts';
@@ -28,6 +32,7 @@ dotenv.config();
 
 export function createExpressApp(): express.Express {
   const app = express();
+  app.disable('x-powered-by');
   const initialCfg = loadAndValidateEnv();
   app.set('trust proxy', process.env.VERCEL === '1' ? 1 : initialCfg.trustProxyHops);
 
@@ -35,11 +40,13 @@ export function createExpressApp(): express.Express {
 
   installJsonResponseNormalizer(app);
 
-  // Authoritative security-header policy (kept in sync with vercel.json), strict CORS allowlist (no wildcard '*'), & no-cache on all API endpoints
-  const CSP_REPORT_ONLY_POLICY =
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com https://vitals.vercel-insights.com https://va.vercel-scripts.com https://accounts.google.com https://www.googleapis.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none';";
+  // Authoritative security-header policy (kept byte-for-byte in sync with vercel.json), strict CORS allowlist (no wildcard '*'), & no-cache on all API endpoints
+  const ENFORCED_CSP_POLICY =
+    "default-src 'self'; script-src 'self' https://va.vercel-scripts.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com https://vitals.vercel-insights.com https://va.vercel-scripts.com https://accounts.google.com https://www.googleapis.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none';";
 
   app.use('/api', (req, res, next) => {
+    const requestId = resolveRequestId(req);
+    res.setHeader('X-Request-Id', requestId);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -47,7 +54,7 @@ export function createExpressApp(): express.Express {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(self), camera=(self)');
     res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
-    res.setHeader('Content-Security-Policy-Report-Only', CSP_REPORT_ONLY_POLICY);
+    res.setHeader('Content-Security-Policy', ENFORCED_CSP_POLICY);
 
     const origin = String(req.headers.origin || '').trim();
     if (origin) {
@@ -96,6 +103,7 @@ export function createExpressApp(): express.Express {
       name: 'auth_login',
       maxRequests: 15,
       windowMs: 60 * 1000,
+      failClosed: true,
       message: 'Too many login attempts from this network. Please wait 60 seconds.',
     })
   );
@@ -105,6 +113,7 @@ export function createExpressApp(): express.Express {
       name: 'auth_recovery',
       maxRequests: 8,
       windowMs: 60 * 1000,
+      failClosed: true,
       message: 'Too many password recovery requests. Please wait before retrying.',
     })
   );
@@ -383,6 +392,90 @@ export function createExpressApp(): express.Express {
     } catch (err) {
       sendClassifiedApiError(req, res, err, 'api_readiness_gate');
     }
+  });
+
+  // Durable commit barrier: every mutating /api route must await database commit before
+  // returning a 2xx response. On conflict or DB write failure, rolls back in-memory state
+  // (if unchanged) and returns HTTP 409/503 instead of a fake success response.
+  app.use('/api', (req, res, next) => {
+    const method = req.method.toUpperCase();
+    if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') {
+      next();
+      return;
+    }
+    runWithStoreRequestContext(() => {
+      const origJson = res.json.bind(res);
+      let awaitingCommit = false;
+      res.json = ((body: unknown) => {
+        const ctx = getStoreRequestWriteMeta();
+        const statusCode = res.statusCode || 200;
+        const bodyIsFailure =
+          body &&
+          typeof body === 'object' &&
+          !Array.isArray(body) &&
+          ((body as Record<string, unknown>).ok === false ||
+            (body as Record<string, unknown>).success === false);
+
+        if (awaitingCommit || !ctx || !ctx.didWrite || !ctx.writePromise || statusCode >= 400 || bodyIsFailure) {
+          return origJson(body);
+        }
+
+        awaitingCommit = true;
+        void ctx.writePromise
+          .then((commitRes) => {
+            if (res.headersSent) return;
+            if (!commitRes.ok) {
+              if (ctx.preWriteSnapshot) {
+                restoreCachedErpStoreIfUnchanged(ctx.preWriteSnapshot, ctx.lastWriteSeq);
+              }
+              const isConflict = Boolean(commitRes.conflict);
+              const errCode = isConflict ? 'STALE_VERSION_CONFLICT' : commitRes.code || 'DB_WRITE_FAILED';
+              console.error(
+                JSON.stringify({
+                  level: 'error',
+                  event: 'erp_db_write_failed_alert',
+                  requestId: res.getHeader('X-Request-Id'),
+                  method: req.method,
+                  path: req.path,
+                  code: errCode,
+                  conflict: isConflict,
+                })
+              );
+              const safeMsg = isConflict
+                ? 'Your change conflicted with a concurrent update. Refresh the page and retry.'
+                : `Database commit failed; your change was NOT saved. (${commitRes.error || 'Please retry.'})`;
+              res.status(isConflict ? 409 : 503);
+              origJson({
+                ok: false,
+                success: false,
+                code: errCode,
+                error: safeMsg,
+                message: safeMsg,
+              });
+              return;
+            }
+            origJson(body);
+          })
+          .catch((err) => {
+            if (res.headersSent) return;
+            if (ctx.preWriteSnapshot) {
+              restoreCachedErpStoreIfUnchanged(ctx.preWriteSnapshot, ctx.lastWriteSeq);
+            }
+            const errMsg = err instanceof Error ? err.message : 'Database commit failed.';
+            const safeMsg = `Database commit failed; your change was NOT saved. (${errMsg})`;
+            res.status(503);
+            origJson({
+              ok: false,
+              success: false,
+              code: 'DB_WRITE_FAILED',
+              error: safeMsg,
+              message: safeMsg,
+            });
+          });
+        return res;
+      }) as typeof res.json;
+      next();
+    });
   });
 
   app.use('/api', createErpRouter());

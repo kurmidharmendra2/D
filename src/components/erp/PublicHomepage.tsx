@@ -280,16 +280,16 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
               e.preventDefault();
               scrollToSection('#home');
             }}
-            className="flex items-center gap-2.5 shrink-0"
+            className="flex items-center gap-2.5 min-w-0 shrink"
           >
-            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-blue-700 via-blue-600 to-sky-500 text-white flex items-center justify-center shadow-sm">
+            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-blue-700 via-blue-600 to-sky-500 text-white flex items-center justify-center shadow-sm shrink-0">
               <Layers className="w-5 h-5" />
             </div>
-            <div className="leading-tight">
-              <div className="text-sm font-bold font-display tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+            <div className="leading-tight min-w-0">
+              <div className="text-sm font-bold font-display tracking-tight text-slate-900 dark:text-white truncate">
                 Dharmendra App
               </div>
-              <div className="text-[10px] font-medium text-blue-700 dark:text-sky-400 whitespace-nowrap">
+              <div className="text-[10px] font-medium text-blue-700 dark:text-sky-400 truncate">
                 Enterprise Operating Platform
               </div>
             </div>

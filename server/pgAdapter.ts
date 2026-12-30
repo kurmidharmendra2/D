@@ -94,6 +94,10 @@ export const REQUIRED_PG_MIGRATIONS = [
   '011_vercel_runtime_state.sql',
   '012_permanent_org_persistence.sql',
   '013_viva_proe_laboratory.sql',
+  '014_enterprise_email_platform.sql',
+  '015_global_regulatory_compliance.sql',
+  '016_pricing_and_subscriptions.sql',
+  '017_row_level_locks_and_missing_tables.sql',
 ];
 
 export interface PgReadinessStatus {
@@ -880,16 +884,30 @@ export async function loadRuntimeStateFromPostgres<T>(stateKey = 'primary'): Pro
   return result.status === 'OK' && result.found ? result.payload : null;
 }
 
+export type RuntimeStateSaveResult<T> =
+  | { ok: true; version: number; mergedPayload: T }
+  | {
+      ok: false;
+      error: string;
+      conflict?: boolean;
+      code?: 'STALE_VERSION_CONFLICT';
+      currentVersion?: number;
+      currentPayload?: T;
+    };
+
 /**
  * Transactionally saves ERP state into Supabase PostgreSQL using SELECT ... FOR UPDATE
- * row locking and an optional mergeFn so concurrent serverless invocations NEVER
- * silently overwrite newly registered organisations, users, or audit logs.
+ * row locking. When `expectedVersion` is provided, rejects stale writes with
+ * `STALE_VERSION_CONFLICT` and rolls back instead of blindly overwriting newer records.
  */
 export async function saveRuntimeStateToPostgresChecked<T>(
   stateKey: string,
   payload: T,
-  options: { mergeFn?: (remote: T, incoming: T) => T } = {}
-): Promise<{ ok: true; version: number; mergedPayload: T } | { ok: false; error: string }> {
+  options: {
+    mergeFn?: (remote: T, incoming: T) => T;
+    expectedVersion?: number;
+  } = {}
+): Promise<RuntimeStateSaveResult<T>> {
   const pool = getPgPool();
   if (!pool) return { ok: false, error: 'DATABASE_URL is not configured.' };
   let client: pg.PoolClient | null = null;
@@ -902,9 +920,46 @@ export async function saveRuntimeStateToPostgresChecked<T>(
       [stateKey]
     );
     const existingRow = existingRes.rows[0];
-    const nextVersion = existingRow ? Math.max(1, Number(existingRow.version ?? 1)) + 1 : 1;
+    const currentVersion = existingRow ? Math.max(1, Number(existingRow.version ?? 1)) : 0;
+
+    if (
+      typeof options.expectedVersion === 'number' &&
+      Number.isFinite(options.expectedVersion) &&
+      existingRow &&
+      currentVersion !== options.expectedVersion
+    ) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        conflict: true,
+        code: 'STALE_VERSION_CONFLICT',
+        currentVersion,
+        currentPayload: existingRow.payload,
+        error: `Stale state write rejected: expected version ${options.expectedVersion}, found version ${currentVersion}. Reload and retry.`,
+      };
+    }
+
+    if (
+      typeof options.expectedVersion === 'number' &&
+      Number.isFinite(options.expectedVersion) &&
+      !existingRow &&
+      options.expectedVersion !== 0
+    ) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        conflict: true,
+        code: 'STALE_VERSION_CONFLICT',
+        currentVersion: 0,
+        error: `Stale state write rejected: expected version ${options.expectedVersion}, but no state row exists.`,
+      };
+    }
+
+    const nextVersion = currentVersion + 1;
     const finalPayload =
-      existingRow && options.mergeFn ? options.mergeFn(existingRow.payload, payload) : payload;
+      existingRow && options.mergeFn && typeof options.expectedVersion !== 'number'
+        ? options.mergeFn(existingRow.payload, payload)
+        : payload;
 
     await client.query(
       `INSERT INTO public.erp_runtime_state (state_key, payload, version, updated_at)

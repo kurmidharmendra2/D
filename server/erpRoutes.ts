@@ -5455,9 +5455,10 @@ Screen context: module=${currentModule}, authenticated=${isAuthenticated}, role=
 
       const timeoutMs = Math.max(5000, Math.min(60000, Number(process.env.AI_REQUEST_TIMEOUT_MS) || 25000));
       let timeoutHandle: NodeJS.Timeout | undefined;
+      const aiModel = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
       const interaction = await Promise.race([
         ai.interactions.create({
-          model: 'gemini-helium',
+          model: aiModel,
           input: contentParts.length === 1 ? textIntro : (contentParts as never),
           system_instruction: systemInstruction,
           generation_config: { thinking_level: detectedPersona.thinkingLevel },
@@ -5532,6 +5533,17 @@ Screen context: module=${currentModule}, authenticated=${isAuthenticated}, role=
       const isTimeout = err instanceof Error && err.message === 'AI_REQUEST_TIMEOUT';
       if (isTimeout) {
         res.status(504).json({ ok: false, code: 'AI_TIMEOUT', error: 'AI assistant request timed out. Please try again.' });
+        return;
+      }
+      const errMsg = err instanceof Error ? err.message : '';
+      const isModelUnavailable =
+        /not found|does not exist|unsupported model|404|model.*not available/i.test(errMsg);
+      if (isModelUnavailable) {
+        res.status(503).json({
+          ok: false,
+          code: 'AI_MODEL_UNAVAILABLE',
+          error: 'The configured AI model is currently unavailable. Please contact your administrator to update GEMINI_MODEL.',
+        });
         return;
       }
       // Never leak raw upstream API errors or credentials to clients

@@ -2,6 +2,13 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+// Activate deferred stylesheets without inline onload event handlers (strict CSP compatible)
+if (typeof document !== 'undefined') {
+  document.querySelectorAll<HTMLLinkElement>('link[data-deferred-style="true"]').forEach((link) => {
+    link.rel = 'stylesheet';
+  });
+}
+
 // Permanent DOM reconciliation safeguard against browser auto-translation extensions
 // (e.g., Google Translate wrapping text nodes in <font>) and third-party DOM mutations
 // causing React "NotFoundError: Failed to execute 'removeChild' on 'Node'" crashes.

@@ -59,6 +59,13 @@ export default defineConfig(() => {
             /^\/og-image\.(jpg|png)$/,
           ],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: [
+            '**/vendor-pdf-*.js',
+            '**/vendor-excel-*.js',
+            '**/vendor-qr-*.js',
+            '**/vendor-docx-*.js',
+            '**/*.map',
+          ],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
