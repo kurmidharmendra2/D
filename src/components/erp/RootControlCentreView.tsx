@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   Bell,
+  CreditCard,
   Crown,
   Database,
   Eye,
@@ -45,6 +46,7 @@ import {
 import { SuperIntegrationHubPanel } from './SuperIntegrationHubPanel';
 import { SystemDiagnosticsPanel } from './SystemDiagnosticsPanel';
 import { GuestDemoApprovalsPanel } from './GuestDemoApprovalsPanel';
+import { PricingManagementPanel } from './PricingManagementPanel';
 import { parseApiResponse } from '../../utils/safeFetchJson';
 
 interface TableStat {
@@ -88,6 +90,7 @@ const SECTION_ICONS: Record<RootControlSectionId, React.FC<{ className?: string 
   system_health: Activity,
   audit_history: History,
   guest_demo_approvals: Eye,
+  pricing_management: CreditCard,
 };
 
 export const RootControlCentreView: React.FC = () => {
@@ -1227,6 +1230,11 @@ export const RootControlCentreView: React.FC = () => {
               notify={notify}
               onPendingCountChange={setPendingGuestDemoCount}
             />
+          )}
+
+          {/* 18. Pricing & Subscription Management (Super-Super Admin ONLY) */}
+          {section === 'pricing_management' && (
+            <PricingManagementPanel authToken={authToken} notify={notify} />
           )}
         </section>
       </div>

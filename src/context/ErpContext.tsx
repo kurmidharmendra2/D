@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { buildPrivilegesForRole } from '../data/erpConstants';
-import { setDemoWatermarkActive } from '../utils/erpPdfExcel';
+import { setDemoWatermarkActive } from '../utils/demoWatermarkState';
 import { parseApiResponse, toSafeErrorText } from '../utils/safeFetchJson';
 import {
   hasRbacPermission,
@@ -1637,33 +1637,37 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
+    if (!activeUser) return;
     void loadKnownOrganisations();
-  }, [loadKnownOrganisations]);
+  }, [activeUser?.id, loadKnownOrganisations]);
 
   const loadWorkspaceAndRights = useCallback(
     async (token: string, user: ErpUser, orgOverride?: string) => {
-      try {
-        const rightsRes = await apiJson<{ ok: true; selfRights: SelfRightsPayload }>('/api/erp/my-rights', {
-          token,
-        });
-        setSelfRights(rightsRes.selfRights);
-      } catch {
-        // Ignore if pending
-      }
+      const canLoadWorkspace =
+        user.status === 'ACTIVE' && (user.isGuest || (!user.mustChangePassword && !user.passwordExpired));
+      const targetOrg = orgOverride ?? (user.isSuperDeveloper ? selectedOrgId : user.organisation_id);
 
-      if (user.status !== 'ACTIVE' || (!user.isGuest && (user.mustChangePassword || user.passwordExpired))) {
-        setWorkspace(EMPTY_WORKSPACE);
-        return;
-      }
+      const rightsPromise = apiJson<{ ok: true; selfRights: SelfRightsPayload }>('/api/erp/my-rights', {
+        token,
+      }).catch(() => null);
+
+      const wsPromise = canLoadWorkspace
+        ? apiJson<{
+            ok: true;
+            activeOrgId: string;
+            user: ErpUser;
+            data: ScopedWorkspaceData;
+          }>(`/api/erp/workspace?orgId=${encodeURIComponent(targetOrg)}`, { token })
+        : Promise.resolve(null);
 
       try {
-        const targetOrg = orgOverride ?? (user.isSuperDeveloper ? selectedOrgId : user.organisation_id);
-        const wsRes = await apiJson<{
-          ok: true;
-          activeOrgId: string;
-          user: ErpUser;
-          data: ScopedWorkspaceData;
-        }>(`/api/erp/workspace?orgId=${encodeURIComponent(targetOrg)}`, { token });
+        const [rightsRes, wsRes] = await Promise.all([rightsPromise, wsPromise]);
+        if (rightsRes) setSelfRights(rightsRes.selfRights);
+        if (!canLoadWorkspace) {
+          setWorkspace(EMPTY_WORKSPACE);
+          return;
+        }
+        if (!wsRes) return;
         setActiveUser(wsRes.user);
         setSelectedOrgId(wsRes.activeOrgId);
         setWorkspace({

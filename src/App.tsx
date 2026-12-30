@@ -43,16 +43,25 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { I18nProvider, SUPPORTED_LANGUAGES, useI18n, type SupportedLanguage } from './context/I18nContext';
 import { AuthPortal, ForcePasswordChangeScreen, PendingApprovalScreen } from './components/erp/AuthPortal';
-import { ExportHistoryButton } from './components/erp/ExportHistoryModal';
-import {
-  UniversalScanButton,
-  UniversalScannerModal,
-  useHandheldWedgeListener,
-} from './components/erp/UniversalScannerModal';
-import { HelpingBot } from './components/erp/HelpingBot';
+import { useHandheldWedgeListener } from './hooks/useHandheldWedgeListener';
 import { GuestRoleSwitcherBar } from './components/erp/GuestRoleSwitcherBar';
-import { CentralNotificationBell } from './components/erp/CentralNotificationBell';
 import { ErpLoadingSkeleton } from './components/ui/ErpDesignSystem';
+
+const ExportHistoryButton = lazy(() =>
+  import('./components/erp/ExportHistoryModal').then((m) => ({ default: m.ExportHistoryButton }))
+);
+const UniversalScanButton = lazy(() =>
+  import('./components/erp/UniversalScannerModal').then((m) => ({ default: m.UniversalScanButton }))
+);
+const UniversalScannerModal = lazy(() =>
+  import('./components/erp/UniversalScannerModal').then((m) => ({ default: m.UniversalScannerModal }))
+);
+const HelpingBot = lazy(() =>
+  import('./components/erp/HelpingBot').then((m) => ({ default: m.HelpingBot }))
+);
+const CentralNotificationBell = lazy(() =>
+  import('./components/erp/CentralNotificationBell').then((m) => ({ default: m.CentralNotificationBell }))
+);
 import {
   ENTERPRISE_SUITE_MODULES,
   SUITE_CATEGORIES,
@@ -532,12 +541,14 @@ const ErpWorkspaceShell: React.FC = () => {
     return (
       <>
         <AuthPortal darkMode={darkMode} onToggleDark={() => setDarkMode((d) => !d)} />
-        <HelpingBot currentModule="home" />
+        <Suspense fallback={null}>
+          <HelpingBot currentModule="home" />
+        </Suspense>
         {toast && (
           <div className="fixed bottom-4 right-4 z-50 max-w-sm bg-slate-900 text-white px-4 py-3 rounded-md shadow-lg border border-slate-700 flex items-center justify-between gap-3 text-xs">
             <span>{toast.message}</span>
-            <button type="button" onClick={clearToast} className="text-slate-400 hover:text-white">
-              <X className="w-3.5 h-3.5" />
+            <button type="button" onClick={clearToast} aria-label="Dismiss notification" className="min-w-[44px] min-h-[44px] -my-2 -mr-2 flex items-center justify-center text-slate-400 hover:text-white">
+              <X className="w-4 h-4" />
             </button>
           </div>
         )}
@@ -553,7 +564,9 @@ const ErpWorkspaceShell: React.FC = () => {
     return (
       <>
         <PendingApprovalScreen />
-        <HelpingBot currentModule="pending_approval" />
+        <Suspense fallback={null}>
+          <HelpingBot currentModule="pending_approval" />
+        </Suspense>
       </>
     );
   }
@@ -562,7 +575,9 @@ const ErpWorkspaceShell: React.FC = () => {
     return (
       <>
         <ForcePasswordChangeScreen />
-        <HelpingBot currentModule="password_setup" />
+        <Suspense fallback={null}>
+          <HelpingBot currentModule="password_setup" />
+        </Suspense>
         {toast && (
           <div className="fixed bottom-4 right-4 z-50 max-w-sm bg-slate-900 text-white px-4 py-3 rounded-md shadow-lg border border-slate-700 flex items-center justify-between gap-3 text-xs">
             <span>{toast.message}</span>
@@ -1067,13 +1082,15 @@ const ErpWorkspaceShell: React.FC = () => {
                 ))}
               </select>
             </label>
-            <CentralNotificationBell onNavigateModule={setActiveModule} />
-            <UniversalScanButton compact onNavigateModule={setActiveModule} />
-            <ExportHistoryButton activeModule={toBaseModuleKey(activeModule)} compact />
+            <Suspense fallback={null}>
+              <CentralNotificationBell onNavigateModule={setActiveModule} />
+              <UniversalScanButton compact onNavigateModule={setActiveModule} />
+              <ExportHistoryButton activeModule={toBaseModuleKey(activeModule)} compact />
+            </Suspense>
             <button
               type="button"
               onClick={() => setDarkMode((d) => !d)}
-              className="p-2 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
               aria-label="Toggle theme"
               title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
             >
@@ -1141,14 +1158,18 @@ const ErpWorkspaceShell: React.FC = () => {
       </div>
 
       <GuestRoleSwitcherBar />
-      <HelpingBot currentModule={activeModule} />
-      <UniversalScannerModal
-        open={Boolean(wedgeScanCode)}
-        onClose={() => setWedgeScanCode(null)}
-        initialCode={wedgeScanCode ?? undefined}
-        initialDeviceType="HANDHELD_SCANNER"
-        onNavigateModule={setActiveModule}
-      />
+      <Suspense fallback={null}>
+        <HelpingBot currentModule={activeModule} />
+        {Boolean(wedgeScanCode) && (
+          <UniversalScannerModal
+            open={Boolean(wedgeScanCode)}
+            onClose={() => setWedgeScanCode(null)}
+            initialCode={wedgeScanCode ?? undefined}
+            initialDeviceType="HANDHELD_SCANNER"
+            onNavigateModule={setActiveModule}
+          />
+        )}
+      </Suspense>
 
       {/* Toast Bar */}
       {toast && (

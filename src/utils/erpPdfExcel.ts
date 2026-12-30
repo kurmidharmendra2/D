@@ -10,6 +10,9 @@ import type {
   QcInspectionLot,
   WarehouseStockBatch,
 } from '../types/erp';
+import { isDemoWatermarkActive, setDemoWatermarkActive } from './demoWatermarkState';
+
+export { setDemoWatermarkActive };
 
 export function exportTableToExcel(
   sheetName: string,
@@ -24,18 +27,12 @@ export function exportTableToExcel(
   XLSX.writeFile(wb, filename);
 }
 
-let demoWatermarkActive = false;
-
-export function setDemoWatermarkActive(active: boolean) {
-  demoWatermarkActive = Boolean(active);
-}
-
 /**
  * Stamps a crisp diagonal semi-transparent "DEMO" watermark across every page of a jsPDF document
  * when running inside Guest Demo Sandbox mode (or when explicitly requested).
  */
 export function stampDemoWatermark(doc: jsPDF, forceDemo?: boolean) {
-  const shouldStamp = forceDemo !== undefined ? forceDemo : demoWatermarkActive;
+  const shouldStamp = forceDemo !== undefined ? forceDemo : isDemoWatermarkActive();
   if (!shouldStamp) return;
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i += 1) {

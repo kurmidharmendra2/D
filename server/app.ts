@@ -35,13 +35,19 @@ export function createExpressApp(): express.Express {
 
   installJsonResponseNormalizer(app);
 
-  // Security headers, strict CORS allowlist (no wildcard '*'), & no-cache on all API endpoints
+  // Authoritative security-header policy (kept in sync with vercel.json), strict CORS allowlist (no wildcard '*'), & no-cache on all API endpoints
+  const CSP_REPORT_ONLY_POLICY =
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com https://vitals.vercel-insights.com https://va.vercel-scripts.com https://accounts.google.com https://www.googleapis.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none';";
+
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(self), camera=(self)');
+    res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+    res.setHeader('Content-Security-Policy-Report-Only', CSP_REPORT_ONLY_POLICY);
 
     const origin = String(req.headers.origin || '').trim();
     if (origin) {

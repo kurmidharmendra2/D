@@ -28,6 +28,7 @@ import {
 } from '../src/config/enterpriseCenter.config.ts';
 import { mountEnterprisePlatformRoutes } from './enterprisePlatformRoutes.ts';
 import { mountRootControlRoutes } from './rootControlRoutes.ts';
+import { mountPricingRoutes } from './pricingRoutes.ts';
 import { mountFoundationRoutes } from './foundationRoutes.ts';
 import { mountRootAuthRoutes } from './rootAuthRoutes.ts';
 import { mountEmailRoutes } from './emailRoutes.ts';
@@ -6145,6 +6146,10 @@ Screen context: module=${currentModule}, authenticated=${isAuthenticated}, role=
   mountRootControlRoutes(router, {
     requireAuth,
     resolveEffectiveOrg,
+  });
+
+  mountPricingRoutes(router, {
+    requireAuth,
   });
 
   mountFoundationRoutes(router, {

@@ -19,6 +19,7 @@ import type { RootConfigVersion, RootControlConfig } from '../config/rootControl
 import type { VivaProeStoreState } from './vivaProe.ts';
 import type { EnterpriseEmailStoreState } from './enterpriseEmail.ts';
 import type { GlobalComplianceStoreState } from './globalCompliance.ts';
+import type { PricingState } from '../config/pricing.config.ts';
 
 export type { GranularAction, GranularPrivilegeOverrides, SuiteModuleKey };
 
@@ -2291,6 +2292,7 @@ export interface ErpDatabaseState {
   organisations: Organisation[];
   users: ErpUser[];
   guestDemoRequests?: GuestDemoRequestRecord[];
+  pricingState?: PricingState;
   passwordResetTickets?: PasswordResetTicket[];
   activationTokens?: ActivationTokenRecord[];
   auditLogs: AuditLogEntry[];

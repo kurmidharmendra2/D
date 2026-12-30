@@ -702,10 +702,14 @@ function run() {
   assert.equal(barcodeB.length, 0, 'Org B barcode ops must never leak Org A records');
 
   // 16. Module 12 — Super-Super Admin Root Control Centre
-  assert.equal(ROOT_CONTROL_SECTIONS.length, 17, 'Module 12 must define all 17 control centre sections');
+  assert.equal(ROOT_CONTROL_SECTIONS.length, 18, 'Module 12 must define all 18 control centre sections');
   assert.ok(
     ROOT_CONTROL_SECTIONS.some((s) => s.id === 'guest_demo_approvals'),
     'Module 12 must include Guest Demo Approvals section'
+  );
+  assert.ok(
+    ROOT_CONTROL_SECTIONS.some((s) => s.id === 'pricing_management'),
+    'Module 12 must include Pricing & Subscription Management section'
   );
   assert.equal(ADMIN_AUTHORITY_HIERARCHY.length, 7, 'Authority hierarchy must define all 7 tiers');
   assert.equal(ADMIN_AUTHORITY_HIERARCHY[0].id, 'SUPER_SUPER_ADMIN', 'Rank 1 must be SUPER_SUPER_ADMIN');

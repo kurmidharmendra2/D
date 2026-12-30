@@ -18,6 +18,7 @@ import type {
   UserPrivilegeMatrix,
 } from '../src/types/erp.ts';
 import { loadAndValidateEnv, resolveWritableDataDir } from './envConfig.ts';
+import { createDefaultPricingState } from '../src/config/pricing.config.ts';
 import {
   checkPostgresHealth,
   isPostgresQueryVerified,
@@ -101,6 +102,7 @@ export function createEmptyProductionState(): ErpDatabaseState {
     organisations: [],
     users: [],
     guestDemoRequests: [],
+    pricingState: createDefaultPricingState(),
     passwordResetTickets: [],
     activationTokens: [],
     auditLogs: [],
@@ -367,6 +369,16 @@ export function mergeConcurrentErpStates(
     revokedSessionIds: mergedRevoked,
     activeSessions: Array.from(sessionMap.values()).slice(0, 200),
     integrationDelegations: mergedIntegrationDelegations,
+    pricingState: (() => {
+      const rem = remote.pricingState;
+      const inc = incoming.pricingState;
+      if (!rem) return inc ?? createDefaultPricingState();
+      if (!inc) return rem;
+      const rMs = Date.parse(rem.updatedAt || '');
+      const iMs = Date.parse(inc.updatedAt || '');
+      if (Number.isFinite(rMs) && Number.isFinite(iMs) && rMs > iMs) return rem;
+      return inc;
+    })(),
   };
 }
 
@@ -1083,6 +1095,25 @@ function ensureArrayFields(db: ErpDatabaseState): ErpDatabaseState {
   return {
     ...db,
     guestDemoRequests: Array.isArray(db.guestDemoRequests) ? db.guestDemoRequests : [],
+    pricingState: (() => {
+      const def = createDefaultPricingState();
+      if (!db.pricingState || typeof db.pricingState !== 'object') return def;
+      return {
+        ...def,
+        ...db.pricingState,
+        plans: Array.isArray(db.pricingState.plans) ? db.pricingState.plans : def.plans,
+        modulePrices: Array.isArray(db.pricingState.modulePrices) ? db.pricingState.modulePrices : def.modulePrices,
+        serviceCharges: Array.isArray(db.pricingState.serviceCharges) ? db.pricingState.serviceCharges : def.serviceCharges,
+        coupons: Array.isArray(db.pricingState.coupons) ? db.pricingState.coupons : def.coupons,
+        orgOverrides: Array.isArray(db.pricingState.orgOverrides) ? db.pricingState.orgOverrides : def.orgOverrides,
+        subscriptions: Array.isArray(db.pricingState.subscriptions) ? db.pricingState.subscriptions : def.subscriptions,
+        payments: Array.isArray(db.pricingState.payments) ? db.pricingState.payments : def.payments,
+        inquiries: Array.isArray(db.pricingState.inquiries) ? db.pricingState.inquiries : def.inquiries,
+        policies: db.pricingState.policies && typeof db.pricingState.policies === 'object'
+          ? { ...def.policies, ...db.pricingState.policies }
+          : def.policies,
+      };
+    })(),
     integrationDelegations: Array.isArray(db.integrationDelegations) ? db.integrationDelegations : [],
     passwordResetTickets: Array.isArray(db.passwordResetTickets) ? db.passwordResetTickets : [],
     trainingRecords: Array.isArray(db.trainingRecords) ? db.trainingRecords : [],

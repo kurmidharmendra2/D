@@ -42,6 +42,7 @@ import {
   type ResourceDocEntry,
 } from '../../data/publicHomepage.config';
 import { DEMO_INDUSTRY_CATALOG } from '../../data/demoIndustryPresets';
+import { PublicPricingSection } from './PublicPricingSection';
 import type { DemoIndustryKey } from '../../types/erp';
 
 /* ============================================================================
@@ -125,8 +126,7 @@ export interface PublicHomepageProps {
   darkMode: boolean;
   onToggleDark: () => void;
   isBusy: boolean;
-  knownOrganisations: KnownOrgSummary[];
-  onOpenLogin: (prefillOrgId?: string) => void;
+  onOpenLogin: () => void;
   onOpenActivate: () => void;
   onOpenSuperAdmin: () => void;
   onLaunchGuestDemo: (accessCode: string, industryKey?: DemoIndustryKey) => Promise<{ ok: boolean; error?: string }>;
@@ -138,7 +138,6 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
   darkMode,
   onToggleDark,
   isBusy,
-  knownOrganisations,
   onOpenLogin,
   onOpenActivate,
   onOpenSuperAdmin,
@@ -271,7 +270,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
   };
 
   return (
-    <div id="home" className="min-h-screen bg-[#f4f7fb] dark:bg-[#051126] text-slate-900 dark:text-slate-100 flex flex-col">
+    <div id="home" className="min-h-screen overflow-x-clip bg-[#f4f7fb] dark:bg-[#051126] text-slate-900 dark:text-slate-100 flex flex-col">
       {/* A. Sticky Top Navigation Bar */}
       <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#07152e]/95 backdrop-blur-md border-b border-slate-200/90 dark:border-sky-900/50 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
@@ -327,21 +326,21 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
               type="button"
               onClick={onToggleDark}
               aria-label="Toggle theme"
-              className="w-9 h-9 rounded-lg border border-slate-200 dark:border-sky-800/70 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800 transition-colors"
+              className="min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-sky-800/70 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800 transition-colors"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={() => onOpenLogin()}
-              className="hidden sm:inline-flex erp-btn-secondary"
+              className="hidden sm:inline-flex min-h-[44px] erp-btn-secondary"
             >
               Login
             </button>
             <button
               type="button"
               onClick={() => openGuestDemoModal('apply')}
-              className="hidden sm:inline-flex erp-btn-primary"
+              className="hidden sm:inline-flex min-h-[44px] erp-btn-primary"
             >
               Request Demo
             </button>
@@ -349,9 +348,9 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label="Toggle navigation menu"
-              className="xl:hidden w-9 h-9 rounded-lg border border-slate-200 dark:border-sky-800/70 flex items-center justify-center text-slate-700 dark:text-slate-200"
+              className="xl:hidden min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-sky-800/70 flex items-center justify-center text-slate-700 dark:text-slate-200"
             >
-              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
         </div>
@@ -359,7 +358,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
         {/* Mobile Drawer Menu */}
         {mobileMenuOpen && (
           <div className="xl:hidden border-t border-slate-200 dark:border-sky-900/50 bg-white dark:bg-[#07152e] px-4 py-4 space-y-3">
-            <div className="grid grid-cols-2 gap-2 text-xs font-medium">
+            <div className="grid grid-cols-2 gap-2 text-sm font-medium">
               {PUBLIC_NAV_LINKS.map((link) => (
                 <a
                   key={link.href}
@@ -368,7 +367,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                     e.preventDefault();
                     scrollToSection(link.href);
                   }}
-                  className="px-3 py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-sky-950/50"
+                  className="min-h-[44px] flex items-center px-3 py-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-sky-950/50"
                 >
                   {link.label}
                 </a>
@@ -379,19 +378,19 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                   e.preventDefault();
                   scrollToSection('#contact');
                 }}
-                className="px-3 py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-sky-950/50"
+                className="min-h-[44px] flex items-center px-3 py-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-sky-950/50"
               >
                 Contact
               </a>
             </div>
-            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
                   onOpenLogin();
                 }}
-                className="flex-1 erp-btn-secondary"
+                className="flex-1 min-h-[44px] erp-btn-secondary"
               >
                 Login
               </button>
@@ -401,7 +400,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                   setMobileMenuOpen(false);
                   openGuestDemoModal('apply');
                 }}
-                className="flex-1 erp-btn-primary"
+                className="flex-1 min-h-[44px] erp-btn-primary"
               >
                 Request Demo
               </button>
@@ -416,12 +415,12 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(56,189,248,0.2),transparent_46%),radial-gradient(circle_at_bottom_left,rgba(16,185,129,0.12),transparent_42%)] pointer-events-none" />
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 lg:py-16 relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
             <div className="lg:col-span-7 space-y-5">
-              <p className="text-xs font-semibold tracking-wide text-sky-200">
-                Dharmendra App — One Platform. Every Industry. Complete Enterprise Intelligence.
-              </p>
               <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-bold font-display tracking-tight leading-[1.12] text-balance text-white">
-                One Intelligent Platform to Run Your Entire Enterprise.
+                Dharmendra App. Multi-Tenant Enterprise Platform
               </h1>
+              <p className="text-base sm:text-lg font-semibold text-sky-200 leading-snug">
+                One Intelligent Platform to Run Your Entire Enterprise.
+              </p>
               <p className="text-sm sm:text-base text-slate-200 leading-relaxed max-w-2xl">
                 Connect people, processes, operations, data and decisions through one secure, intelligent and integrated enterprise platform.
               </p>
@@ -430,7 +429,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 <button
                   type="button"
                   onClick={() => scrollToSection('#platform')}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-lg bg-white text-blue-950 hover:bg-blue-50 shadow-sm whitespace-nowrap shrink-0 transition-colors"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-xs font-bold rounded-lg bg-white text-blue-950 hover:bg-blue-50 shadow-sm whitespace-nowrap shrink-0 transition-colors"
                 >
                   Explore the Platform
                   <ArrowRight className="w-4 h-4" />
@@ -438,14 +437,14 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 <button
                   type="button"
                   onClick={() => openGuestDemoModal('apply')}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-sky-500/25 hover:bg-sky-500/35 text-white border border-sky-300/40 whitespace-nowrap shrink-0 transition-colors"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 text-xs font-semibold rounded-lg bg-sky-500/25 hover:bg-sky-500/35 text-white border border-sky-300/40 whitespace-nowrap shrink-0 transition-colors"
                 >
                   Request a Demo
                 </button>
                 <button
                   type="button"
                   onClick={() => onOpenLogin()}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/25 whitespace-nowrap shrink-0 transition-colors"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 text-xs font-semibold rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/25 whitespace-nowrap shrink-0 transition-colors"
                 >
                   <Lock className="w-3.5 h-3.5" />
                   Login to Workspace
@@ -583,7 +582,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                   key={group.id}
                   type="button"
                   onClick={() => setActiveGroupId(group.id)}
-                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                  className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
                     activeGroup.id === group.id
                       ? 'bg-blue-700 text-white border-blue-700 dark:bg-sky-600 dark:border-sky-500'
                       : 'bg-white dark:bg-[#0b1c36] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-sky-900/60 hover:border-blue-400'
@@ -638,13 +637,13 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                   Select any sector to view relevant business processes and recommended modules tailored to your industry.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {industryCategories.map((cat) => (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => setActiveIndustryCat(cat)}
-                    className={`px-3 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] sm:min-h-[34px] px-3.5 py-2 sm:py-1.5 text-xs sm:text-[11px] font-semibold rounded-lg border transition-colors whitespace-nowrap ${
                       activeIndustryCat === cat
                         ? 'bg-blue-700 text-white border-blue-700 dark:bg-sky-600'
                         : 'bg-white dark:bg-[#0b1c36] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-sky-900/60 hover:border-blue-400'
@@ -702,7 +701,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                   key={wf.id}
                   type="button"
                   onClick={() => setActiveWorkflowId(wf.id)}
-                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                  className={`min-h-[44px] sm:min-h-[36px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
                     activeWorkflow.id === wf.id
                       ? 'bg-blue-700 text-white border-blue-700 dark:bg-sky-600'
                       : 'bg-white dark:bg-[#0b1c36] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-sky-900/60 hover:border-blue-400'
@@ -877,16 +876,19 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
             </div>
           </section>
 
-          {/* K. Customer Onboarding & Registered Organisations */}
-          <section id="login-section" className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            <div className="lg:col-span-7 erp-card p-6 space-y-4 flex flex-col justify-between">
+          {/* K. Dynamic Pricing Section (Fetched from backend, managed exclusively by Super-Super Admin) */}
+          <PublicPricingSection />
+
+          {/* L. Customer Onboarding */}
+          <section id="login-section" className="scroll-mt-20">
+            <div className="erp-card p-6 space-y-4">
               <div className="space-y-1">
                 <div className="text-xs font-semibold text-blue-700 dark:text-sky-400">Customer Onboarding</div>
                 <h2 className="text-xl font-bold font-display text-slate-900 dark:text-white">
                   Choose How You Want to Get Started
                 </h2>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                 <button
                   type="button"
                   onClick={() => onOpenLogin()}
@@ -894,7 +896,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 >
                   <Building2 className="w-4 h-4 text-blue-700 dark:text-sky-400" />
                   <div className="font-bold text-slate-900 dark:text-white">Existing Organisation Login</div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Sign in with Organisation ID, Email/Mobile, and password.</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Sign in manually with Organisation ID, Email/Mobile, and password.</p>
                 </button>
                 <button
                   type="button"
@@ -923,36 +925,6 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                   <div className="font-bold text-slate-900 dark:text-white">Apply for Guest Demo</div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">Submit a request. Access opens only after Super-Super Admin approval.</p>
                 </button>
-              </div>
-            </div>
-
-            {/* Active Registered Organisations Directory */}
-            <div className="lg:col-span-5 erp-card p-6 space-y-3 flex flex-col">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Registered Organisations ({knownOrganisations.length})
-                </h3>
-                <span className="text-[11px] font-medium text-blue-700 dark:text-sky-400">
-                  Click to pre-fill sign-in
-                </span>
-              </div>
-              <div className="divide-y divide-slate-200 dark:divide-sky-900/50 text-xs max-h-60 overflow-y-auto flex-1">
-                {knownOrganisations.map((org) => (
-                  <button
-                    key={org.organisation_id}
-                    type="button"
-                    onClick={() => onOpenLogin(org.organisation_id)}
-                    className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-blue-50/60 dark:hover:bg-sky-950/40 px-2 rounded-lg transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{org.name}</div>
-                      <div className="text-[11px] text-slate-500 truncate">{org.industry} · {org.city}</div>
-                    </div>
-                    <span className="font-mono text-blue-700 dark:text-sky-400 font-bold shrink-0">
-                      {org.organisation_id}
-                    </span>
-                  </button>
-                ))}
               </div>
             </div>
           </section>
@@ -1000,22 +972,23 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
           </div>
           <div className="space-y-2">
             <div className="font-semibold text-slate-900 dark:text-white">Platform</div>
-            <div className="flex flex-col gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-              <button type="button" onClick={() => scrollToSection('#platform')} className="text-left hover:text-blue-700 dark:hover:text-sky-400">Platform Overview</button>
-              <button type="button" onClick={() => scrollToSection('#modules')} className="text-left hover:text-blue-700 dark:hover:text-sky-400">Module Ecosystem</button>
-              <button type="button" onClick={() => scrollToSection('#industries')} className="text-left hover:text-blue-700 dark:hover:text-sky-400">Industry Solutions</button>
-              <button type="button" onClick={() => scrollToSection('#integrations')} className="text-left hover:text-blue-700 dark:hover:text-sky-400">Integrations</button>
+            <div className="flex flex-col gap-1 sm:gap-1.5 text-xs sm:text-[11px] text-slate-500 dark:text-slate-400">
+              <button type="button" onClick={() => scrollToSection('#platform')} className="min-h-[44px] sm:min-h-0 flex items-center text-left hover:text-blue-700 dark:hover:text-sky-400">Platform Overview</button>
+              <button type="button" onClick={() => scrollToSection('#modules')} className="min-h-[44px] sm:min-h-0 flex items-center text-left hover:text-blue-700 dark:hover:text-sky-400">Module Ecosystem</button>
+              <button type="button" onClick={() => scrollToSection('#industries')} className="min-h-[44px] sm:min-h-0 flex items-center text-left hover:text-blue-700 dark:hover:text-sky-400">Industry Solutions</button>
+              <button type="button" onClick={() => scrollToSection('#integrations')} className="min-h-[44px] sm:min-h-0 flex items-center text-left hover:text-blue-700 dark:hover:text-sky-400">Integrations</button>
+              <button type="button" onClick={() => scrollToSection('#pricing')} className="min-h-[44px] sm:min-h-0 flex items-center text-left hover:text-blue-700 dark:hover:text-sky-400">Pricing</button>
             </div>
           </div>
           <div className="space-y-2">
             <div className="font-semibold text-slate-900 dark:text-white">Governance &amp; Access</div>
-            <div className="flex flex-col gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-              <button type="button" onClick={() => scrollToSection('#security')} className="text-left hover:text-blue-700 dark:hover:text-sky-400">Security &amp; Compliance</button>
-              <button type="button" onClick={() => scrollToSection('#resources')} className="text-left hover:text-blue-700 dark:hover:text-sky-400">Resources &amp; Policies</button>
+            <div className="flex flex-col gap-1 sm:gap-1.5 text-xs sm:text-[11px] text-slate-500 dark:text-slate-400">
+              <button type="button" onClick={() => scrollToSection('#security')} className="min-h-[44px] sm:min-h-0 flex items-center text-left hover:text-blue-700 dark:hover:text-sky-400">Security &amp; Compliance</button>
+              <button type="button" onClick={() => scrollToSection('#resources')} className="min-h-[44px] sm:min-h-0 flex items-center text-left hover:text-blue-700 dark:hover:text-sky-400">Resources &amp; Policies</button>
               <button
                 type="button"
                 onClick={onOpenSuperAdmin}
-                className="inline-flex items-center gap-1.5 font-semibold text-blue-700 dark:text-sky-400 hover:underline text-left"
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 font-semibold text-blue-700 dark:text-sky-400 hover:underline text-left"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
                 Super-Super Admin Login &rarr;
@@ -1041,7 +1014,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 type="button"
                 onClick={() => setSelectedIndustry(null)}
                 aria-label="Close industry details"
-                className="text-white/80 hover:text-white"
+                className="min-w-[44px] min-h-[44px] -m-2 flex items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1110,7 +1083,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 type="button"
                 onClick={() => setShowDemoModal(false)}
                 aria-label="Close demo modal"
-                className="text-white/80 hover:text-white shrink-0"
+                className="min-w-[44px] min-h-[44px] -m-2 flex items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1335,7 +1308,7 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 type="button"
                 onClick={() => setActiveResource(null)}
                 aria-label="Close document"
-                className="text-white/80 hover:text-white"
+                className="min-w-[44px] min-h-[44px] -m-2 flex items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10"
               >
                 <X className="w-4 h-4" />
               </button>

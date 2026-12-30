@@ -158,6 +158,10 @@ function computeTableStats(db: ErpDatabaseState): Array<{ table: string; group: 
     { table: 'tenantNumberSequences', group: 'Foundations', records: (db.tenantNumberSequences ?? []).length, retentionProtected: true },
     { table: 'rootConfigHistory', group: 'Module 12', records: (db.rootConfigHistory ?? []).length, retentionProtected: true },
     { table: 'guestDemoRequests', group: 'Module 12', records: (db.guestDemoRequests ?? []).length, retentionProtected: true },
+    { table: 'pricingPlans', group: 'Pricing & Billing', records: (db.pricingState?.plans ?? []).length, retentionProtected: true },
+    { table: 'pricingSubscriptions', group: 'Pricing & Billing', records: (db.pricingState?.subscriptions ?? []).length, retentionProtected: true },
+    { table: 'pricingPayments', group: 'Pricing & Billing', records: (db.pricingState?.payments ?? []).length, retentionProtected: true },
+    { table: 'pricingInquiries', group: 'Pricing & Billing', records: (db.pricingState?.inquiries ?? []).length, retentionProtected: true },
   ];
 }
 

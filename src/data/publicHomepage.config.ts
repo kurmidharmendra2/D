@@ -21,6 +21,7 @@ export const PUBLIC_NAV_LINKS: HomepageNavLink[] = [
   { label: 'Modules', href: '#modules' },
   { label: 'Integrations', href: '#integrations' },
   { label: 'Security', href: '#security' },
+  { label: 'Pricing', href: '#pricing' },
   { label: 'Resources', href: '#resources' },
   { label: 'About', href: '#about' },
 ];

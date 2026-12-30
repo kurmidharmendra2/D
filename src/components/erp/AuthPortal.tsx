@@ -32,11 +32,10 @@ export const AuthPortal: React.FC<{
     submitForgotPasswordRequest,
     activateAccountWithToken,
     loginAsGuestDemo,
-    knownOrganisations,
     isBusy,
   } = useErp();
 
-  const [organisationId, setOrganisationId] = useState('ORG-DEMO');
+  const [organisationId, setOrganisationId] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [localError, setLocalError] = useState('');
@@ -47,7 +46,7 @@ export const AuthPortal: React.FC<{
 
   // Hierarchical Forgot Password Approval Modal (No Email/OTP)
   const [showForgotModal, setShowForgotModal] = useState(false);
-  const [fpOrgId, setFpOrgId] = useState('ORG-DEMO');
+  const [fpOrgId, setFpOrgId] = useState('');
   const [fpIdentifier, setFpIdentifier] = useState('');
   const [fpNewPassword, setFpNewPassword] = useState('');
   const [fpConfirmPassword, setFpConfirmPassword] = useState('');
@@ -408,7 +407,7 @@ export const AuthPortal: React.FC<{
   };
 
   const openForgotModal = () => {
-    setFpOrgId(organisationId.trim().toUpperCase() || 'ORG-DEMO');
+    setFpOrgId(organisationId.trim().toUpperCase());
     setFpIdentifier(identifier.trim());
     setFpNewPassword('');
     setFpConfirmPassword('');
@@ -417,10 +416,7 @@ export const AuthPortal: React.FC<{
     setShowForgotModal(true);
   };
 
-  const handleOpenLogin = (prefillOrgId?: string) => {
-    if (prefillOrgId) {
-      setOrganisationId(prefillOrgId);
-    }
+  const handleOpenLogin = () => {
     setLocalError('');
     setShowLoginModal(true);
   };
@@ -431,7 +427,6 @@ export const AuthPortal: React.FC<{
         darkMode={darkMode}
         onToggleDark={onToggleDark}
         isBusy={isBusy}
-        knownOrganisations={knownOrganisations}
         onOpenLogin={handleOpenLogin}
         onOpenActivate={() => {
           setActError('');
@@ -474,7 +469,7 @@ export const AuthPortal: React.FC<{
                 type="button"
                 onClick={() => setShowLoginModal(false)}
                 aria-label="Close sign in dialog"
-                className="text-white/80 hover:text-white shrink-0"
+                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -518,19 +513,12 @@ export const AuthPortal: React.FC<{
                   </label>
                   <input
                     required
-                    list="known-org-ids"
+                    autoComplete="off"
                     value={organisationId}
                     onChange={(e) => setOrganisationId(e.target.value.toUpperCase())}
-                    placeholder="e.g., ORG-DEMO"
+                    placeholder="Enter your Organisation ID"
                     className="erp-input h-10 text-sm font-mono uppercase"
                   />
-                  <datalist id="known-org-ids">
-                    {knownOrganisations.map((o) => (
-                      <option key={o.organisation_id} value={o.organisation_id}>
-                        {o.name}
-                      </option>
-                    ))}
-                  </datalist>
                 </div>
 
                 <div>
@@ -621,7 +609,7 @@ export const AuthPortal: React.FC<{
                 type="button"
                 onClick={() => setShowForgotModal(false)}
                 aria-label="Close modal"
-                className="text-white/80 hover:text-white"
+                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -709,14 +697,14 @@ export const AuthPortal: React.FC<{
                 <button
                   type="button"
                   onClick={() => setShowForgotModal(false)}
-                  className="h-9 px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                  className="min-h-[44px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
                 >
                   Close
                 </button>
                 <button
                   type="submit"
                   disabled={isBusy}
-                  className="h-9 px-4 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-60"
+                  className="min-h-[44px] px-4 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-60"
                 >
                   Submit Reset Request
                 </button>
@@ -744,7 +732,7 @@ export const AuthPortal: React.FC<{
                 type="button"
                 onClick={() => setShowActivateModal(false)}
                 aria-label="Close activation modal"
-                className="text-white/80 hover:text-white"
+                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -807,14 +795,14 @@ export const AuthPortal: React.FC<{
                 <button
                   type="button"
                   onClick={() => setShowActivateModal(false)}
-                  className="h-9 px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                  className="min-h-[44px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
                 >
                   Close
                 </button>
                 <button
                   type="submit"
                   disabled={isBusy}
-                  className="h-9 px-4 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-60"
+                  className="min-h-[44px] px-4 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-60"
                 >
                   Activate Account
                 </button>
@@ -854,7 +842,7 @@ export const AuthPortal: React.FC<{
                   setSaStatusMsg('');
                 }}
                 aria-label="Close modal"
-                className="text-white/80 hover:text-white"
+                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>

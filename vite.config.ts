@@ -49,7 +49,15 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          navigateFallbackDenylist: [/^\/api\//, /^\/@/, /^\/src\//, /^\/__cookie_check/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/@/,
+            /^\/src\//,
+            /^\/__cookie_check/,
+            /^\/robots\.txt$/,
+            /^\/sitemap\.xml$/,
+            /^\/og-image\.(jpg|png)$/,
+          ],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
@@ -104,9 +112,11 @@ export default defineConfig(() => {
       },
     },
     build: {
+      sourcemap: false,
       rollupOptions: {
         output: {
           manualChunks(id: string) {
+            if (id.includes('vite/preload-helper')) return 'rolldown-runtime';
             if (!id.includes('node_modules')) return undefined;
             if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
               return 'vendor-react';

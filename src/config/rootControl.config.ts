@@ -17,7 +17,8 @@ export type RootControlSectionId =
   | 'backup_recovery'
   | 'system_health'
   | 'audit_history'
-  | 'guest_demo_approvals';
+  | 'guest_demo_approvals'
+  | 'pricing_management';
 
 export const ROOT_CONTROL_SECTIONS: Array<{
   id: RootControlSectionId;
@@ -44,6 +45,7 @@ export const ROOT_CONTROL_SECTIONS: Array<{
   { id: 'system_health', index: 15, label: 'System Health', shortLabel: 'Health', description: 'Live diagnostics, data integrity checks & atomic store status.' },
   { id: 'audit_history', index: 16, label: 'Audit & Change History', shortLabel: 'Change History', description: 'Versioned config snapshots, before/after JSON diff & one-click rollback.', requiresReauth: true },
   { id: 'guest_demo_approvals', index: 17, label: 'Guest Demo Approvals', shortLabel: 'Guest Demo', description: 'Review visitor applications and issue, reject, or revoke approved Guest Demo access codes.' },
+  { id: 'pricing_management', index: 18, label: 'Pricing & Subscription Management', shortLabel: 'Pricing & Plans', description: 'Manage pricing plans, billing cycles, module add-ons, coupons, GST/tax policies, org overrides, subscriptions & billing history.' },
 ];
 
 export interface AdminHierarchyTier {
