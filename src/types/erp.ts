@@ -2353,6 +2353,7 @@ export interface ErpDatabaseState {
   trainingRecords?: EmployeeTrainingRecord[];
   roleMatrices?: Record<string, UserPrivilegeMatrix>;
   documents?: DocumentAttachment[];
+  documentBlobs?: Record<string, string>;
   documentAuditLogs?: DocumentAuditEntry[];
   industryOpsRecords?: IndustryOpsRecord[];
   storeTransfers?: StoreTransferRecord[];

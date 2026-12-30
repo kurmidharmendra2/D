@@ -166,7 +166,220 @@ async function run() {
   passed += 1;
   console.log('PASS [8]: SOP PDF blob conversion, CSP blob allowances, inline headers & revocation verified');
 
-  console.log(`ALL ${passed}/8 SECURITY & SQL REMEDIATION CHECKS PASSED.`);
+  // 9. Persistent document_blobs & self-healing controlled SOP PDF generation (SOP-QA-155)
+  assert(
+    REQUIRED_PG_MIGRATIONS.includes('018_persistent_document_blobs.sql'),
+    'Migration 018 must be registered in REQUIRED_PG_MIGRATIONS'
+  );
+  const m018 = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase', 'migrations', '018_persistent_document_blobs.sql'),
+    'utf8'
+  );
+  assert(m018.includes('FORCE ROW LEVEL SECURITY'), 'Migration 018 must enforce FORCE ROW LEVEL SECURITY');
+  const { generateControlledSopPdfBuffer, sha256Hex } = await import('./sopPdfGenerator.ts');
+  const { getErpStoreSync, initializeErpStore, saveErpStore, signSessionToken } = await import('./erpStore.ts');
+  const { resolveWritableDataDir } = await import('./envConfig.ts');
+  await initializeErpStore();
+  const liveDb = getErpStoreSync();
+  const testOrgId = liveDb.organisations[0]?.organisation_id;
+  assert(testOrgId, 'Seeded test organisation required');
+  const adminUser =
+    liveDb.users.find((u) => u.organisation_id === testOrgId && u.isSuperAdmin && u.status === 'ACTIVE') ??
+    liveDb.users.find((u) => u.organisation_id === testOrgId && u.status === 'ACTIVE');
+  assert(adminUser, 'Seeded active user required');
+  const testSid = `sid_sop_heal_${Date.now()}`;
+  const authToken = signSessionToken({
+    uid: adminUser.id,
+    orgId: adminUser.organisation_id,
+    isGuest: false,
+    sid: testSid,
+  });
+  const missingDocId = `doc_sop_qa_155_${Date.now()}`;
+  const missingSopId = `sop_qa_155_${Date.now()}`;
+  const storageKey = `${testOrgId}/${missingDocId}`;
+  const samplePdfBuf = generateControlledSopPdfBuffer({
+    doc: {
+      id: missingDocId,
+      organisation_id: testOrgId,
+      module: 'sop_docx',
+      recordRef: 'SOP-QA-155',
+      fileName: 'SOP-QA-155.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 100,
+      version: 1,
+      storageKey,
+      uploadedById: adminUser.id,
+      uploadedByName: adminUser.name,
+      uploadedByRole: adminUser.roleTitle,
+      uploadedAt: '2026-01-15T00:00:00.000Z',
+      remarks: 'Controlled milking SOP',
+      status: 'ACTIVE',
+      sha256Checksum: '0'.repeat(64),
+    },
+    sop: {
+      id: missingSopId,
+      organisation_id: testOrgId,
+      sopNumber: 'SOP-QA-155',
+      title: 'Hygienic Hand & Machine Milking Procedure (Dudh Duhna)',
+      department: 'Quality Assurance',
+      version: '1.0',
+      effectiveDate: '2026-01-15',
+      nextReviewDate: '2027-01-15',
+      controlledCopyNo: 'CC-2026-01',
+      status: 'EFFECTIVE',
+      sopDocxId: missingDocId,
+      sopDocxName: 'SOP-QA-155.pdf',
+    },
+  });
+  const pdfLatin = samplePdfBuf.toString('latin1');
+  assert(pdfLatin.startsWith('%PDF-1.4'), 'Generated SOP PDF must start with %PDF-1.4');
+  assert(pdfLatin.includes('%%EOF'), 'Generated SOP PDF must end with %%EOF');
+  assert(pdfLatin.includes('SOP-QA-155'), 'Generated PDF must include Document ID SOP-QA-155');
+  assert(
+    pdfLatin.includes('Hygienic Hand & Machine Milking Procedure \\(Dudh Duhna\\)'),
+    'Generated PDF must include SOP title'
+  );
+  assert(pdfLatin.includes('CC-2026-01'), 'Generated PDF must include copy number CC-2026-01');
+  assert(pdfLatin.includes('ANNEX-I: DAILY HYGIENIC MILKING CHECKLIST'), 'Generated PDF must include ANNEX-I checklist');
+
+  // Inject missing SOP record & run real HTTP self-heal + inline + upload persistence + tamper check
+  const prevDbSnapshot = getErpStoreSync();
+  const prevDiskFile = path.resolve(resolveWritableDataDir(), 'attachments', storageKey);
+  if (fs.existsSync(prevDiskFile)) fs.unlinkSync(prevDiskFile);
+  saveErpStore({
+    ...prevDbSnapshot,
+    activeSessions: [
+      ...(prevDbSnapshot.activeSessions ?? []),
+      {
+        sid: testSid,
+        userId: adminUser.id,
+        organisation_id: adminUser.organisation_id,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      },
+    ],
+    sops: [
+      {
+        id: missingSopId,
+        organisation_id: testOrgId,
+        sopNumber: 'SOP-QA-155',
+        title: 'Hygienic Hand & Machine Milking Procedure (Dudh Duhna)',
+        department: 'Quality Assurance',
+        version: '1.0',
+        effectiveDate: '2026-01-15',
+        nextReviewDate: '2027-01-15',
+        controlledCopyNo: 'CC-2026-01',
+        status: 'EFFECTIVE',
+        sopDocxId: missingDocId,
+        sopDocxName: 'SOP-QA-155.pdf',
+      },
+      ...prevDbSnapshot.sops,
+    ],
+    documents: [
+      {
+        id: missingDocId,
+        organisation_id: testOrgId,
+        module: 'sop_docx',
+        recordRef: 'SOP-QA-155',
+        fileName: 'SOP-QA-155.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 0,
+        version: 1,
+        storageKey,
+        uploadedById: adminUser.id,
+        uploadedByName: adminUser.name,
+        uploadedByRole: adminUser.roleTitle,
+        uploadedAt: '2026-01-15T00:00:00.000Z',
+        remarks: 'Test missing SOP PDF',
+        status: 'ACTIVE',
+        sha256Checksum: 'deadbeef'.repeat(8),
+      },
+      ...(prevDbSnapshot.documents ?? []),
+    ],
+  });
+
+  const sopApp = createExpressApp();
+  const sopServer = await listenTemp(sopApp);
+  let uploadedDiskPath = '';
+  try {
+    // Self-heal on reader-content
+    const readerRes = await fetch(`${sopServer.baseUrl}/api/erp/documents/${encodeURIComponent(missingDocId)}/reader-content`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    assert.equal(readerRes.status, 200, 'Missing controlled SOP PDF must self-heal cleanly');
+    const readerJson = (await readerRes.json()) as { ok: boolean; kind: string; sha256Checksum: string };
+    assert.equal(readerJson.ok, true);
+    assert.equal(readerJson.kind, 'PDF');
+    assert.equal(readerJson.sha256Checksum.length, 64);
+
+    // Delete disk cache and verify persistent store blob still serves exact bytes on /inline
+    if (fs.existsSync(prevDiskFile)) fs.unlinkSync(prevDiskFile);
+    const inlineRes = await fetch(`${sopServer.baseUrl}/api/erp/documents/${encodeURIComponent(missingDocId)}/inline`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    assert.equal(inlineRes.status, 200, 'Inline PDF must serve from persistent blob even after disk file deletion');
+    assert.equal(inlineRes.headers.get('content-type'), 'application/pdf');
+    const inlineBytes = Buffer.from(await inlineRes.arrayBuffer());
+    assert.equal(sha256Hex(inlineBytes), readerJson.sha256Checksum, 'Inline PDF SHA-256 must match persisted checksum');
+
+    // Upload a fresh PDF, wipe disk file, and confirm /inline still serves exact uploaded bytes
+    const uploadRes = await fetch(`${sopServer.baseUrl}/api/erp/documents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        orgId: testOrgId,
+        module: 'sop_docx',
+        recordRef: 'SOP-QA-155',
+        fileName: 'Uploaded-SOP-QA-155.pdf',
+        mimeType: 'application/pdf',
+        base64Data: samplePdfBuf.toString('base64'),
+        remarks: 'Persistence test upload',
+      }),
+    });
+    assert.equal(uploadRes.status, 200, 'PDF upload must succeed');
+    const uploadJson = (await uploadRes.json()) as { ok: boolean; document: { id: string; storageKey: string; sha256Checksum: string } };
+    uploadedDiskPath = path.resolve(resolveWritableDataDir(), 'attachments', uploadJson.document.storageKey);
+    if (fs.existsSync(uploadedDiskPath)) fs.unlinkSync(uploadedDiskPath);
+    const uploadedInlineRes = await fetch(
+      `${sopServer.baseUrl}/api/erp/documents/${encodeURIComponent(uploadJson.document.id)}/inline`,
+      { headers: { Authorization: `Bearer ${authToken}` } }
+    );
+    assert.equal(uploadedInlineRes.status, 200, 'Uploaded PDF must survive disk file deletion');
+    assert.equal(
+      sha256Hex(Buffer.from(await uploadedInlineRes.arrayBuffer())),
+      uploadJson.document.sha256Checksum,
+      'Uploaded PDF bytes must match original SHA-256'
+    );
+
+    // Tampered existing file MUST still be rejected with 422 DOCUMENT_CHECKSUM_MISMATCH
+    fs.mkdirSync(path.dirname(uploadedDiskPath), { recursive: true });
+    fs.writeFileSync(uploadedDiskPath, Buffer.from('%PDF-1.4\nTAMPERED\n%%EOF\n', 'latin1'));
+    const tamperRes = await fetch(
+      `${sopServer.baseUrl}/api/erp/documents/${encodeURIComponent(uploadJson.document.id)}/reader-content`,
+      { headers: { Authorization: `Bearer ${authToken}` } }
+    );
+    assert.equal(tamperRes.status, 422, 'Tampered existing PDF must still be blocked with HTTP 422');
+    const tamperJson = (await tamperRes.json()) as { code?: string };
+    assert.equal(tamperJson.code, 'DOCUMENT_CHECKSUM_MISMATCH');
+
+    // Confirm raw documentBlobs are NEVER exposed in client /api/erp/workspace
+    const stateRes = await fetch(`${sopServer.baseUrl}/api/erp/workspace`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    assert.equal(stateRes.status, 200);
+    const stateBody = await stateRes.text();
+    assert(!stateBody.includes('"documentBlobs"'), 'Client /api/erp/workspace must never expose documentBlobs');
+  } finally {
+    await new Promise<void>((resolve) => sopServer.server.close(() => resolve()));
+    if (fs.existsSync(prevDiskFile)) fs.unlinkSync(prevDiskFile);
+    if (uploadedDiskPath && fs.existsSync(uploadedDiskPath)) fs.unlinkSync(uploadedDiskPath);
+    saveErpStore(prevDbSnapshot);
+  }
+  passed += 1;
+  console.log('PASS [9]: SOP-QA-155 PDF self-healing, persistent blob storage, tamper detection & non-leakage verified');
+
+  console.log(`ALL ${passed}/9 SECURITY & SQL REMEDIATION CHECKS PASSED.`);
 }
 
 run().catch((err) => {

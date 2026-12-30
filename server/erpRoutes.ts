@@ -52,12 +52,15 @@ import {
   getPostgresReadinessStatus,
   isPostgresQueryVerified,
   listOrganisationsFromPostgres,
+  loadDocumentBlobFromPostgres,
   PgDiagnosticError,
+  saveDocumentBlobToPostgres,
   upsertOrganisationToPostgres,
   upsertUserToPostgres,
   verifyOrganisationInPostgres,
   verifyUserInPostgres,
 } from './pgAdapter.ts';
+import { generateControlledSopPdfBuffer } from './sopPdfGenerator.ts';
 import {
   resolveAuthenticatedAccount,
   type ResolvedAccountContext,
@@ -191,9 +194,130 @@ const ALLOWED_ATTACHMENT_MIMES = new Set([
 ]);
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5MB per file
 const ATTACHMENTS_ROOT = path.resolve(resolveWritableDataDir(), 'attachments');
+const MAX_INLINE_STATE_BLOB_BYTES = 2 * 1024 * 1024; // 2MB inline fallback cap inside runtime store
 
 function safePathSegment(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'default';
+}
+
+function writeDiskCacheSafe(storageKey: string, buffer: Buffer): boolean {
+  try {
+    const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, storageKey);
+    const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
+    if (!fullDiskPath.startsWith(rootBoundary)) return false;
+    fs.mkdirSync(path.dirname(fullDiskPath), { recursive: true });
+    fs.writeFileSync(fullDiskPath, buffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveOrHealDocumentBuffer(params: {
+  actor: ErpUser;
+  db: ErpDatabaseState;
+  doc: DocumentAttachment;
+  allowSelfHealSopPdf: boolean;
+}): Promise<{ buffer: Buffer; doc: DocumentAttachment; healed: boolean } | null> {
+  const { actor, db, doc, allowSelfHealSopPdf } = params;
+  const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
+  const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, doc.storageKey);
+
+  // 1. Fast path: local disk cache (never heals an existing tampered file!)
+  if (fullDiskPath.startsWith(rootBoundary) && fs.existsSync(fullDiskPath)) {
+    return { buffer: fs.readFileSync(fullDiskPath), doc, healed: false };
+  }
+
+  // 2. Durable PostgreSQL document_blobs table (survives serverless cold starts)
+  const pgBlob = await loadDocumentBlobFromPostgres(doc.id, doc.organisation_id);
+  if (pgBlob?.contentBase64) {
+    const buf = Buffer.from(pgBlob.contentBase64, 'base64');
+    if (buf.length > 0) {
+      writeDiskCacheSafe(doc.storageKey, buf);
+      return { buffer: buf, doc, healed: false };
+    }
+  }
+
+  // 3. Durable runtime-state / local JSON store fallback blob
+  const storeB64 = db.documentBlobs?.[doc.id];
+  if (typeof storeB64 === 'string' && storeB64.length > 0) {
+    const buf = Buffer.from(storeB64, 'base64');
+    if (buf.length > 0) {
+      writeDiskCacheSafe(doc.storageKey, buf);
+      return { buffer: buf, doc, healed: false };
+    }
+  }
+
+  // 4. Self-heal ONLY missing controlled SOP / Annexure PDFs (never overwrite existing files, never heal non-SOP files)
+  if (!allowSelfHealSopPdf || actor.isGuest) return null;
+  const isPdfDoc =
+    (doc.mimeType || '').toLowerCase() === 'application/pdf' ||
+    (doc.fileName || '').toLowerCase().endsWith('.pdf');
+  const linkedSop = (db.sops ?? []).find(
+    (s) =>
+      s.organisation_id === doc.organisation_id &&
+      (s.sopDocxId === doc.id ||
+        (s.annexures ?? []).some((ax) => ax.docId === doc.id) ||
+        (doc.recordRef && s.sopNumber === doc.recordRef))
+  );
+  const isSopModule = doc.module === 'sop_docx' || doc.module === 'sop_doc';
+  if (!isPdfDoc || (!linkedSop && !isSopModule)) {
+    return null;
+  }
+
+  const linkedAnnexure = linkedSop?.annexures?.find((ax) => ax.docId === doc.id) ?? null;
+  const generatedBuf = generateControlledSopPdfBuffer({
+    doc,
+    sop: linkedSop ?? null,
+    annexure: linkedAnnexure,
+  });
+  const newChecksum = computeSha256Hex(generatedBuf);
+  const contentBase64 = generatedBuf.toString('base64');
+
+  // Persist to disk cache, PostgreSQL document_blobs (if configured), and runtime store
+  writeDiskCacheSafe(doc.storageKey, generatedBuf);
+  await saveDocumentBlobToPostgres({
+    docId: doc.id,
+    organisationId: doc.organisation_id,
+    fileName: doc.fileName,
+    mimeType: 'application/pdf',
+    contentBase64,
+    sizeBytes: generatedBuf.length,
+    sha256Checksum: newChecksum,
+  });
+
+  const liveDb = getErpStoreSync();
+  const updatedDoc: DocumentAttachment = {
+    ...doc,
+    mimeType: 'application/pdf',
+    sizeBytes: generatedBuf.length,
+    sha256Checksum: newChecksum,
+    fileSignatureValid: true,
+  };
+  const nextDb: ErpDatabaseState = {
+    ...liveDb,
+    documents: (liveDb.documents ?? []).map((d) => (d.id === doc.id ? updatedDoc : d)),
+    documentBlobs: {
+      ...(liveDb.documentBlobs ?? {}),
+      [doc.id]: contentBase64,
+    },
+    sops: (liveDb.sops ?? []).map((s) =>
+      linkedSop && s.id === linkedSop.id && s.sopDocxId === doc.id
+        ? { ...s, sopDocumentChecksum: newChecksum }
+        : s
+    ),
+  };
+  nextDb.auditLogs = appendServerAudit(nextDb, actor, doc.organisation_id, {
+    module: 'Doc Vault (SELF-HEAL)',
+    action: 'UPDATE',
+    recordRef: linkedSop?.sopNumber || doc.recordRef || doc.id,
+    oldValue: doc.sha256Checksum ? `FILE_MISSING (prev SHA256:${doc.sha256Checksum.slice(0, 16)})` : 'FILE_MISSING',
+    newValue: `Regenerated controlled PDF ${doc.fileName} (${generatedBuf.length}B, SHA256:${newChecksum.slice(0, 16)})`,
+  });
+  saveErpStore(nextDb);
+  await flushPendingPostgresWritesChecked();
+
+  return { buffer: generatedBuf, doc: updatedDoc, healed: true };
 }
 
 // Dedicated v1beta audio client for Gemini TTS (per gemini-api speech_and_audio reference)
@@ -3229,7 +3353,7 @@ export function createErpRouter(): express.Router {
   const PDF_MIME = 'application/pdf';
   const DOCX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
-  router.post('/erp/documents', requireAuth, (req: AuthedRequest, res) => {
+  router.post('/erp/documents', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.isGuest) {
       res.status(403).json({ ok: false, error: 'Guest View-Only Mode cannot upload documents.' });
@@ -3339,8 +3463,6 @@ export function createErpRouter(): express.Router {
       : undefined;
     const nextVersion = prevDoc ? prevDoc.version + 1 : 1;
     const docId = makeId('doc');
-    const orgFolder = path.resolve(ATTACHMENTS_ROOT, safePathSegment(effectiveOrgId));
-    fs.mkdirSync(orgFolder, { recursive: true });
     const storageKey = `${safePathSegment(effectiveOrgId)}/${safePathSegment(docId)}`;
     const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, storageKey);
     const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
@@ -3348,7 +3470,18 @@ export function createErpRouter(): express.Router {
       res.status(400).json({ ok: false, error: 'Invalid document storage path.' });
       return;
     }
-    fs.writeFileSync(fullDiskPath, buffer);
+    const contentBase64 = buffer.toString('base64');
+    const persistedToPg = await saveDocumentBlobToPostgres({
+      docId,
+      organisationId: effectiveOrgId,
+      fileName,
+      mimeType: resolvedMime,
+      contentBase64,
+      sizeBytes: buffer.length,
+      sha256Checksum,
+    });
+    const wroteDisk = writeDiskCacheSafe(storageKey, buffer);
+    const shouldStoreInRuntimeState = !persistedToPg || buffer.length <= MAX_INLINE_STATE_BLOB_BYTES;
 
     const nowIso = new Date().toISOString();
     const newDoc: DocumentAttachment = {
@@ -3395,8 +3528,19 @@ export function createErpRouter(): express.Router {
     const nextDb = {
       ...db,
       documents: nextDocs,
+      documentBlobs: shouldStoreInRuntimeState
+        ? { ...(db.documentBlobs ?? {}), [docId]: contentBase64 }
+        : db.documentBlobs ?? {},
       documentAuditLogs: [auditEntry, ...(db.documentAuditLogs ?? [])],
     };
+    if (!persistedToPg && !wroteDisk && !shouldStoreInRuntimeState) {
+      res.status(503).json({
+        ok: false,
+        code: 'DOCUMENT_STORAGE_UNAVAILABLE',
+        error: 'Unable to persist uploaded document to durable storage.',
+      });
+      return;
+    }
     nextDb.auditLogs = appendServerAudit(nextDb, actor, effectiveOrgId, {
       module: `Doc Vault (${moduleKey.toUpperCase()})`,
       action: prevDoc ? 'UPDATE' : 'CREATE',
@@ -3411,23 +3555,23 @@ export function createErpRouter(): express.Router {
       auditEntry,
       message: `${fileName} (v${nextVersion}, SHA-256 verified) ${prevDoc ? 'replaced' : 'uploaded'} & logged in immutable audit trail.`,
     });
-  });
+  }));
 
-  router.get('/erp/documents/:docId/download', requireAuth, (req: AuthedRequest, res) => {
+  router.get('/erp/documents/:docId/download', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const db = getErpStoreSync();
-    const doc = (db.documents ?? []).find((d) => d.id === req.params.docId);
-    if (!doc) {
+    const initialDoc = (db.documents ?? []).find((d) => d.id === req.params.docId);
+    if (!initialDoc) {
       res.status(404).json({ ok: false, error: 'Document not found.' });
       return;
     }
-    if (!isSuperSuperAdmin(actor) && doc.organisation_id !== actor.organisation_id) {
+    if (!isSuperSuperAdmin(actor) && initialDoc.organisation_id !== actor.organisation_id) {
       res.status(403).json({ ok: false, error: 'Cross-organisation document access denied.' });
       return;
     }
     // Trainee-Only Controlled SOP Reading: disable external download unless Admin/QA or explicitly allowed
-    if ((doc.module === 'sop_docx' || doc.module === 'sop_doc') && !isSuperSuperAdmin(actor)) {
-      const linkedSop = db.sops.find((s) => s.organisation_id === doc.organisation_id && s.sopNumber === doc.recordRef);
+    if ((initialDoc.module === 'sop_docx' || initialDoc.module === 'sop_doc') && !isSuperSuperAdmin(actor)) {
+      const linkedSop = db.sops.find((s) => s.organisation_id === initialDoc.organisation_id && s.sopNumber === initialDoc.recordRef);
       const hasAdminOrQaDownloadRight =
         actor.isSuperAdmin ||
         checkUserPrivilege(actor, 'qm', 'approve') ||
@@ -3440,14 +3584,20 @@ export function createErpRouter(): express.Router {
         return;
       }
     }
-    const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, doc.storageKey);
-    const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
-    if (!fullDiskPath.startsWith(rootBoundary) || !fs.existsSync(fullDiskPath)) {
+    const resolved = await resolveOrHealDocumentBuffer({
+      actor,
+      db,
+      doc: initialDoc,
+      allowSelfHealSopPdf: true,
+    });
+    if (!resolved) {
       res.status(404).json({ ok: false, error: 'Stored document file is missing.' });
       return;
     }
+    const doc = resolved.doc;
+    const fileBuf = resolved.buffer;
     if (doc.sha256Checksum) {
-      const actualHash = computeSha256Hex(fs.readFileSync(fullDiskPath));
+      const actualHash = computeSha256Hex(fileBuf);
       if (actualHash !== doc.sha256Checksum) {
         res.status(422).json({
           ok: false,
@@ -3458,6 +3608,7 @@ export function createErpRouter(): express.Router {
       }
     }
 
+    const latestDb = getErpStoreSync();
     const auditEntry: DocumentAuditEntry = {
       id: makeId('daud'),
       organisation_id: doc.organisation_id,
@@ -3474,37 +3625,42 @@ export function createErpRouter(): express.Router {
       remarks: 'Viewed / downloaded document',
     };
     const nextDb = {
-      ...db,
-      documentAuditLogs: [auditEntry, ...(db.documentAuditLogs ?? [])],
+      ...latestDb,
+      documentAuditLogs: [auditEntry, ...(latestDb.documentAuditLogs ?? [])],
     };
     saveErpStore(nextDb);
 
     res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename="${doc.fileName.replace(/"/g, '')}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.sendFile(fullDiskPath);
-  });
+    res.send(fileBuf);
+  }));
 
   // Controlled inline PDF viewer (no attachment download, checksum verified, nosniff, no-store)
-  router.get('/erp/documents/:docId/inline', requireAuth, (req: AuthedRequest, res) => {
+  router.get('/erp/documents/:docId/inline', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const db = actor.isGuest ? getSandboxStoreSync() : getErpStoreSync();
-    const doc = (db.documents ?? []).find((d) => d.id === req.params.docId);
-    if (!doc) {
+    const initialDoc = (db.documents ?? []).find((d) => d.id === req.params.docId);
+    if (!initialDoc) {
       res.status(404).json({ ok: false, error: 'Document not found.' });
       return;
     }
-    if (!isSuperSuperAdmin(actor) && doc.organisation_id !== actor.organisation_id) {
+    if (!isSuperSuperAdmin(actor) && initialDoc.organisation_id !== actor.organisation_id) {
       res.status(403).json({ ok: false, error: 'Cross-organisation document access denied.' });
       return;
     }
-    const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, doc.storageKey);
-    const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
-    if (!fullDiskPath.startsWith(rootBoundary) || !fs.existsSync(fullDiskPath)) {
+    const resolved = await resolveOrHealDocumentBuffer({
+      actor,
+      db,
+      doc: initialDoc,
+      allowSelfHealSopPdf: !actor.isGuest,
+    });
+    if (!resolved) {
       res.status(404).json({ ok: false, error: 'Stored document file is missing on server storage.' });
       return;
     }
-    const fileBuf = fs.readFileSync(fullDiskPath);
+    const doc = resolved.doc;
+    const fileBuf = resolved.buffer;
     if (doc.sha256Checksum && computeSha256Hex(fileBuf) !== doc.sha256Checksum) {
       res.status(422).json({
         ok: false,
@@ -3513,7 +3669,9 @@ export function createErpRouter(): express.Router {
       });
       return;
     }
-    if ((doc.mimeType || '').toLowerCase() === PDF_MIME || doc.fileName.toLowerCase().endsWith('.pdf')) {
+    const isPdfDoc =
+      (doc.mimeType || '').toLowerCase() === PDF_MIME || doc.fileName.toLowerCase().endsWith('.pdf');
+    if (isPdfDoc) {
       if (!isValidPdfBuffer(fileBuf)) {
         res.status(422).json({
           ok: false,
@@ -3523,8 +3681,6 @@ export function createErpRouter(): express.Router {
         return;
       }
     }
-    const isPdfDoc =
-      (doc.mimeType || '').toLowerCase() === PDF_MIME || doc.fileName.toLowerCase().endsWith('.pdf');
     const safeInlineName = String(doc.fileName || 'document.pdf').replace(/["\r\n]/g, '');
     res.setHeader('Content-Type', isPdfDoc ? PDF_MIME : doc.mimeType || PDF_MIME);
     res.setHeader('Content-Disposition', `inline; filename="${safeInlineName}"`);
@@ -3532,29 +3688,33 @@ export function createErpRouter(): express.Router {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.send(fileBuf);
-  });
+  }));
 
   // Controlled in-app document reader content (faithful sanitized HTML for .docx, inline flag for PDF, checksum & revision metadata)
-  router.get('/erp/documents/:docId/reader-content', requireAuth, async (req: AuthedRequest, res) => {
+  router.get('/erp/documents/:docId/reader-content', requireAuth, asyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const db = actor.isGuest ? getSandboxStoreSync() : getErpStoreSync();
-    const doc = (db.documents ?? []).find((d) => d.id === req.params.docId);
-    if (!doc) {
+    const initialDoc = (db.documents ?? []).find((d) => d.id === req.params.docId);
+    if (!initialDoc) {
       res.status(404).json({ ok: false, error: 'Uploaded document not found for this organisation.' });
       return;
     }
-    if (!isSuperSuperAdmin(actor) && doc.organisation_id !== actor.organisation_id) {
+    if (!isSuperSuperAdmin(actor) && initialDoc.organisation_id !== actor.organisation_id) {
       res.status(403).json({ ok: false, error: 'Cross-organisation document access denied.' });
       return;
     }
-    const fullDiskPath = path.resolve(ATTACHMENTS_ROOT, doc.storageKey);
-    const rootBoundary = ATTACHMENTS_ROOT.endsWith(path.sep) ? ATTACHMENTS_ROOT : ATTACHMENTS_ROOT + path.sep;
-    if (!fullDiskPath.startsWith(rootBoundary) || !fs.existsSync(fullDiskPath)) {
+    const resolved = await resolveOrHealDocumentBuffer({
+      actor,
+      db,
+      doc: initialDoc,
+      allowSelfHealSopPdf: !actor.isGuest,
+    });
+    if (!resolved) {
       res.status(404).json({ ok: false, code: 'FILE_MISSING', error: 'Stored document file is missing from server storage.' });
       return;
     }
-
-    const fileBuf = fs.readFileSync(fullDiskPath);
+    const doc = resolved.doc;
+    const fileBuf = resolved.buffer;
     const actualChecksum = computeSha256Hex(fileBuf);
     if (doc.sha256Checksum && actualChecksum !== doc.sha256Checksum) {
       res.status(422).json({
@@ -3715,7 +3875,7 @@ export function createErpRouter(): express.Router {
         error: err instanceof Error ? `Unable to render controlled document: ${err.message}` : 'Unable to parse controlled document.',
       });
     }
-  });
+  }));
 
   // Predefined .docx Templates for SOP Documents and Annexures
   router.get('/erp/sop/template/:kind', requireAuth, async (req: AuthedRequest, res) => {

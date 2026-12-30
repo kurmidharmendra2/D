@@ -98,6 +98,7 @@ export const REQUIRED_PG_MIGRATIONS = [
   '015_global_regulatory_compliance.sql',
   '016_pricing_and_subscriptions.sql',
   '017_row_level_locks_and_missing_tables.sql',
+  '018_persistent_document_blobs.sql',
 ];
 
 export interface PgReadinessStatus {
@@ -779,6 +780,100 @@ export async function executeWithTenantPool<T>(
   const client = await pool.connect();
   try {
     return await runWithTenantContext(client, context, fn);
+  } finally {
+    client.release();
+  }
+}
+
+export async function saveDocumentBlobToPostgres(params: {
+  docId: string;
+  organisationId: string;
+  fileName: string;
+  mimeType: string;
+  contentBase64: string;
+  sizeBytes: number;
+  sha256Checksum: string;
+}): Promise<boolean> {
+  const pool = getPgPool();
+  if (!pool) return false;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT set_config('app.organisation_id', $1, true)`, [params.organisationId]);
+    await client.query(
+      `INSERT INTO public.document_blobs (
+         doc_id, organisation_id, file_name, mime_type, content_base64, size_bytes, sha256_checksum, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+       ON CONFLICT (doc_id) DO UPDATE SET
+         file_name = EXCLUDED.file_name,
+         mime_type = EXCLUDED.mime_type,
+         content_base64 = EXCLUDED.content_base64,
+         size_bytes = EXCLUDED.size_bytes,
+         sha256_checksum = EXCLUDED.sha256_checksum,
+         updated_at = now()`,
+      [
+        params.docId,
+        params.organisationId,
+        params.fileName,
+        params.mimeType,
+        params.contentBase64,
+        params.sizeBytes,
+        params.sha256Checksum,
+      ]
+    );
+    await client.query('COMMIT');
+    return true;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    console.warn(
+      '[Dharmendra ERP] document_blobs save skipped:',
+      err instanceof Error ? err.message : 'unknown error'
+    );
+    return false;
+  } finally {
+    client.release();
+  }
+}
+
+export async function loadDocumentBlobFromPostgres(
+  docId: string,
+  organisationId: string
+): Promise<{
+  contentBase64: string;
+  mimeType: string;
+  sha256Checksum: string;
+  fileName: string;
+} | null> {
+  const pool = getPgPool();
+  if (!pool) return null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT set_config('app.organisation_id', $1, true)`, [organisationId]);
+    const res = await client.query<{
+      content_base64: string;
+      mime_type: string;
+      sha256_checksum: string;
+      file_name: string;
+    }>(
+      `SELECT content_base64, mime_type, sha256_checksum, file_name
+       FROM public.document_blobs
+       WHERE doc_id = $1 AND organisation_id = $2
+       LIMIT 1`,
+      [docId, organisationId]
+    );
+    await client.query('COMMIT');
+    const row = res.rows[0];
+    if (!row?.content_base64) return null;
+    return {
+      contentBase64: row.content_base64,
+      mimeType: row.mime_type,
+      sha256Checksum: row.sha256_checksum,
+      fileName: row.file_name,
+    };
+  } catch {
+    await client.query('ROLLBACK').catch(() => undefined);
+    return null;
   } finally {
     client.release();
   }

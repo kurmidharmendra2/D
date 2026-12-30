@@ -472,6 +472,10 @@ export function mergeConcurrentErpStates(
     revokedSessionIds: mergedRevoked,
     activeSessions: Array.from(sessionMap.values()).slice(0, 200),
     integrationDelegations: mergedIntegrationDelegations,
+    documentBlobs: {
+      ...(remote.documentBlobs ?? {}),
+      ...(incoming.documentBlobs ?? {}),
+    },
     pricingState: (() => {
       const rem = remote.pricingState;
       const inc = incoming.pricingState;
@@ -913,6 +917,9 @@ export async function initializeErpStore(): Promise<ErpDatabaseState> {
   }
   if (!Array.isArray(db.documents)) {
     db.documents = [];
+  }
+  if (!db.documentBlobs || typeof db.documentBlobs !== 'object' || Array.isArray(db.documentBlobs)) {
+    db.documentBlobs = {};
   }
   if (!Array.isArray(db.documentAuditLogs)) {
     db.documentAuditLogs = [];
@@ -1398,6 +1405,10 @@ function ensureArrayFields(db: ErpDatabaseState): ErpDatabaseState {
     trainingRecords: Array.isArray(db.trainingRecords) ? db.trainingRecords : [],
     roleMatrices: db.roleMatrices && typeof db.roleMatrices === 'object' ? db.roleMatrices : {},
     documents: Array.isArray(db.documents) ? db.documents : [],
+    documentBlobs:
+      db.documentBlobs && typeof db.documentBlobs === 'object' && !Array.isArray(db.documentBlobs)
+        ? db.documentBlobs
+        : {},
     documentAuditLogs: Array.isArray(db.documentAuditLogs) ? db.documentAuditLogs : [],
     industryOpsRecords: Array.isArray(db.industryOpsRecords) ? db.industryOpsRecords : [],
     storeTransfers: Array.isArray(db.storeTransfers) ? db.storeTransfers : [],
