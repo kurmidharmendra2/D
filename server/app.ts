@@ -42,7 +42,7 @@ export function createExpressApp(): express.Express {
 
   // Authoritative security-header policy (kept byte-for-byte in sync with vercel.json), strict CORS allowlist (no wildcard '*'), & no-cache on all API endpoints
   const ENFORCED_CSP_POLICY =
-    "default-src 'self'; script-src 'self' https://va.vercel-scripts.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com https://vitals.vercel-insights.com https://va.vercel-scripts.com https://accounts.google.com https://www.googleapis.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none';";
+    "default-src 'self'; script-src 'self' https://va.vercel-scripts.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' blob: https://*.supabase.co wss://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com https://vitals.vercel-insights.com https://va.vercel-scripts.com https://accounts.google.com https://www.googleapis.com; frame-src 'self' blob:; child-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none';";
 
   app.use('/api', (req, res, next) => {
     const requestId = resolveRequestId(req);

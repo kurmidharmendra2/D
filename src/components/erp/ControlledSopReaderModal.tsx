@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import { useErp } from '../../context/ErpContext';
+import { revokePdfBlobUrl } from '../../utils/pdfBlob';
+import { ControlledPdfCanvasViewer } from './ControlledPdfCanvasViewer';
 import type {
   EmployeeTrainingRecord,
   SopQuestionItem,
@@ -189,7 +191,8 @@ export const ControlledSopReaderModal: React.FC<{
   const [pageIndexByDoc, setPageIndexByDoc] = useState<Record<string, number>>({});
   const [viewedPagesByDoc, setViewedPagesByDoc] = useState<Record<string, Set<number>>>({});
   const [scrollCompleteByDoc, setScrollCompleteByDoc] = useState<Record<string, boolean>>({});
-  const pdfUrlsRef = useRef<string[]>([]);
+  const [activePdfBlobUrl, setActivePdfBlobUrl] = useState<string | null>(null);
+  const [activePdfLoading, setActivePdfLoading] = useState(false);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const requestedDocKeysRef = useRef<Set<string>>(new Set());
 
@@ -204,18 +207,7 @@ export const ControlledSopReaderModal: React.FC<{
   const [evalSummary, setEvalSummary] = useState<TrainingAssessmentSummary | null>(null);
   const submittedOnceRef = useRef(false);
 
-  // Clean up in-memory PDF blob URLs on unmount
-  useEffect(() => {
-    return () => {
-      for (const u of pdfUrlsRef.current) {
-        try {
-          URL.revokeObjectURL(u);
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, []);
+  // Active PDF blob URL lifecycle is revoked cleanly on tab switch and modal unmount (below).
 
   // Block Ctrl+S / Ctrl+P inside controlled Reading Mode
   useEffect(() => {
@@ -331,26 +323,12 @@ export const ControlledSopReaderModal: React.FC<{
         return;
       }
       if (res.kind === 'PDF') {
-        const blobUrl = await fetchControlledPdfBlobUrl(docId);
-        if (!blobUrl) {
-          setDocCache((prev) => ({
-            ...prev,
-            [tabKey]: {
-              loading: false,
-              pages: [],
-              error: 'Could not stream inline PDF preview. File may be missing, corrupt, or failed integrity checksum verification.',
-            },
-          }));
-          return;
-        }
-        pdfUrlsRef.current.push(blobUrl);
         setDocCache((prev) => ({
           ...prev,
           [tabKey]: {
             loading: false,
             kind: 'PDF',
             pages: ['PDF Inline View'],
-            pdfUrl: blobUrl,
             sha256Checksum: res.sha256Checksum,
             revisionMeta: res.revisionMeta,
           },
@@ -403,8 +381,55 @@ export const ControlledSopReaderModal: React.FC<{
     activeTab,
     matchedSop,
     fetchControlledReaderContent,
-    fetchControlledPdfBlobUrl,
   ]);
+
+  const fetchPdfBlobUrlRef = useRef(fetchControlledPdfBlobUrl);
+  fetchPdfBlobUrlRef.current = fetchControlledPdfBlobUrl;
+
+  const activeEntryKind = activeTab ? docCache[activeTab.key]?.kind : undefined;
+  const activeTabKey = activeTab?.key;
+  const activeTabDocId = activeTab?.docId;
+
+  // Create a fresh same-origin blob: URL strictly for the active PDF tab and revoke it on tab switch or unmount
+  useEffect(() => {
+    if (activeEntryKind !== 'PDF' || !activeTabKey || !activeTabDocId) {
+      setActivePdfBlobUrl(null);
+      setActivePdfLoading(false);
+      return;
+    }
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    setActivePdfBlobUrl(null);
+    setActivePdfLoading(true);
+
+    void (async () => {
+      const blobUrl = await fetchPdfBlobUrlRef.current(activeTabDocId);
+      if (cancelled) {
+        revokePdfBlobUrl(blobUrl);
+        return;
+      }
+      if (!blobUrl) {
+        setActivePdfLoading(false);
+        setDocCache((prev) => ({
+          ...prev,
+          [activeTabKey]: {
+            loading: false,
+            pages: [],
+            error: 'Could not stream inline PDF preview. File may be missing, corrupt, or failed integrity checksum verification.',
+          },
+        }));
+        return;
+      }
+      createdUrl = blobUrl;
+      setActivePdfBlobUrl(blobUrl);
+      setActivePdfLoading(false);
+    })();
+
+    return () => {
+      cancelled = true;
+      revokePdfBlobUrl(createdUrl);
+    };
+  }, [activeEntryKind, activeTabKey, activeTabDocId]);
 
   // Compute aggregate reading progress across Main SOP + all Annexures
   const { totalPagesAllDocs, viewedPagesAllDocs, allDocumentsFullyViewed, hasAnyDocumentError } = useMemo(() => {
@@ -823,13 +848,19 @@ export const ControlledSopReaderModal: React.FC<{
                   <div className="font-bold flex items-center gap-2"><ShieldAlert className="w-4 h-4" /> Document Render / Integrity Error — Completion Blocked</div>
                   <div className="text-[11px]">{activeEntry.error}</div>
                 </div>
-              ) : activeEntry?.kind === 'PDF' && activeEntry.pdfUrl ? (
+              ) : activeEntry?.kind === 'PDF' ? (
                 <div className="flex-1 flex flex-col space-y-2 min-h-[340px]">
-                  <iframe
-                    title={activeTab?.label || 'Controlled PDF'}
-                    src={`${activeEntry.pdfUrl}#toolbar=0&navpanes=0&scrollbar=1&zoom=${zoomPct}`}
-                    className="w-full flex-1 min-h-[320px] border border-slate-200 dark:border-slate-700 rounded bg-slate-100"
-                  />
+                  {activePdfLoading || !activePdfBlobUrl ? (
+                    <div className="w-full flex-1 min-h-[320px] border border-slate-200 dark:border-slate-700 rounded bg-slate-100 flex items-center justify-center text-slate-500">
+                      Loading &amp; verifying controlled PDF...
+                    </div>
+                  ) : (
+                    <ControlledPdfCanvasViewer
+                      pdfSource={activePdfBlobUrl}
+                      zoomPct={zoomPct}
+                      title={activeTab?.label || 'Controlled PDF'}
+                    />
+                  )}
                   <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
                     <input
                       type="checkbox"

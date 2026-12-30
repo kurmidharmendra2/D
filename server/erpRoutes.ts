@@ -3523,9 +3523,13 @@ export function createErpRouter(): express.Router {
         return;
       }
     }
-    res.setHeader('Content-Type', doc.mimeType || PDF_MIME);
-    res.setHeader('Content-Disposition', 'inline');
+    const isPdfDoc =
+      (doc.mimeType || '').toLowerCase() === PDF_MIME || doc.fileName.toLowerCase().endsWith('.pdf');
+    const safeInlineName = String(doc.fileName || 'document.pdf').replace(/["\r\n]/g, '');
+    res.setHeader('Content-Type', isPdfDoc ? PDF_MIME : doc.mimeType || PDF_MIME);
+    res.setHeader('Content-Disposition', `inline; filename="${safeInlineName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.send(fileBuf);
   });

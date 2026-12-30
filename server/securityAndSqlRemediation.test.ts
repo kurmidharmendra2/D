@@ -132,7 +132,41 @@ async function run() {
   passed += 1;
   console.log('PASS [7]: P2P transactional SQL repository exports verified');
 
-  console.log(`ALL ${passed}/7 SECURITY & SQL REMEDIATION CHECKS PASSED.`);
+  // 8. SOP PDF viewer CSP, headers, blob conversion & revocation hygiene
+  assert(vercelCsp.includes("frame-src 'self' blob:"), 'CSP must allow frame-src self blob: for PDF framing');
+  assert(vercelCsp.includes("child-src 'self' blob:"), 'CSP must allow child-src self blob:');
+  assert(vercelCsp.includes("worker-src 'self' blob:"), 'CSP must allow worker-src self blob: for pdfjs worker');
+  assert(/connect-src[^;]*\bblob:/i.test(vercelCsp), 'CSP connect-src must allow blob: for PDF byte loading');
+  assert(
+    routesSrc.includes("res.setHeader('Content-Disposition', `inline; filename="),
+    'Inline PDF endpoint must send Content-Disposition: inline'
+  );
+  assert(
+    routesSrc.includes("res.setHeader('X-Frame-Options', 'SAMEORIGIN')"),
+    'Inline PDF endpoint must allow SAMEORIGIN framing'
+  );
+  const { ensurePdfBlobUrl, revokePdfBlobUrl } = await import('../src/utils/pdfBlob.ts');
+  const samplePdfB64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF', 'utf8').toString('base64');
+  const converted = ensurePdfBlobUrl(`data:application/pdf;base64,${samplePdfB64}`);
+  assert(converted.url.startsWith('blob:'), 'data:application/pdf URI must be converted to a blob: URL');
+  assert.equal(converted.ownsUrl, true, 'Converted blob URL must be flagged for caller revocation');
+  revokePdfBlobUrl(converted.url);
+  const readerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src', 'components', 'erp', 'ControlledSopReaderModal.tsx'),
+    'utf8'
+  );
+  assert(!readerSrc.includes('data:application/pdf'), 'SOP reader must never pass raw data:application/pdf URIs');
+  assert(!/\bsandbox\s*=/.test(readerSrc), 'SOP reader must not add a restrictive sandbox attribute');
+  assert(readerSrc.includes('revokePdfBlobUrl'), 'SOP reader must revoke blob URLs on tab switch/unmount');
+  const canvasViewerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src', 'components', 'erp', 'ControlledPdfCanvasViewer.tsx'),
+    'utf8'
+  );
+  assert(!/\bsandbox\s*=/.test(canvasViewerSrc), 'PDF canvas viewer fallback iframe must not set sandbox');
+  passed += 1;
+  console.log('PASS [8]: SOP PDF blob conversion, CSP blob allowances, inline headers & revocation verified');
+
+  console.log(`ALL ${passed}/8 SECURITY & SQL REMEDIATION CHECKS PASSED.`);
 }
 
 run().catch((err) => {

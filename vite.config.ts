@@ -61,6 +61,8 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: [
             '**/vendor-pdf-*.js',
+            '**/vendor-pdfjs-*.js',
+            '**/pdf.worker*.mjs',
             '**/vendor-excel-*.js',
             '**/vendor-qr-*.js',
             '**/vendor-docx-*.js',
@@ -129,6 +131,7 @@ export default defineConfig(() => {
               return 'vendor-react';
             }
             if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
             if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('dompurify')) {
               return 'vendor-pdf';
             }

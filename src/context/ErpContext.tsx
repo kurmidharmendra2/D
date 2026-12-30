@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { buildPrivilegesForRole } from '../data/erpConstants';
 import { setDemoWatermarkActive } from '../utils/demoWatermarkState';
 import { parseApiResponse, toSafeErrorText } from '../utils/safeFetchJson';
+import { createPdfBlobUrlFromBytes } from '../utils/pdfBlob';
 import {
   hasRbacPermission,
   mapModuleKeyToRbacId,
@@ -3552,11 +3553,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!authToken) return null;
           try {
             const resp = await fetch(`/api/erp/documents/${encodeURIComponent(docId)}/inline`, {
+              credentials: 'include',
               headers: { Authorization: `Bearer ${authToken}` },
             });
             if (!resp.ok) return null;
-            const blob = await resp.blob();
-            return URL.createObjectURL(blob);
+            const bytes = await resp.arrayBuffer();
+            return createPdfBlobUrlFromBytes(bytes);
           } catch {
             return null;
           }
