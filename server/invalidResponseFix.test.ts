@@ -8,10 +8,14 @@ import http from 'node:http';
 import { createExpressApp, ensureAppReady } from './app.ts';
 import { clearEnvCache, validateDatabaseUrl } from './envConfig.ts';
 import { initializeErpStore, resetStoreCacheForTests } from './erpStore.ts';
-import { classifyServerError, sanitizeErrorForLog } from './apiResponse.ts';
+import { classifyServerError, formatSanitizedDbConfigIssues, sanitizeErrorForLog } from './apiResponse.ts';
+import { buildFoundationsStatusReport } from './foundationEngine.ts';
 import {
+  buildExplicitClientConfig,
+  checkPostgresHealth,
   classifyPgErrorCategory,
   extractPgErrorDiagnostic,
+  getPostgresSchemaCheck,
   PG_DRIVER_NAME,
   PG_DRIVER_VERSION,
   PgDiagnosticError,
@@ -790,6 +794,96 @@ async function main() {
       }),
     });
     assert.equal(freshLogin.status, 200);
+    passed++;
+
+    // Supabase Transaction Pooler URL-encoded password & explicit config verification
+    const poolerUrl =
+      'postgresql://postgres.projref123:p%40ss%23word%3A1@aws-1-eu-west-1.pooler.supabase.com:6543/postgres?sslmode=require&pgbouncer=true';
+    const poolerDiag = validateDatabaseUrl(poolerUrl, 'DATABASE_URL');
+    assert.equal(poolerDiag.valid, true);
+    assert.equal(poolerDiag.hostname, 'aws-1-eu-west-1.pooler.supabase.com');
+    assert.equal(poolerDiag.port, 6543);
+    assert.equal(poolerDiag.database, 'postgres');
+    assert.equal(poolerDiag.isPooler, true);
+    const clientCfg = buildExplicitClientConfig(poolerUrl, 'DATABASE_URL', {
+      connectionTimeoutMillis: 10_000,
+      query_timeout: 15_000,
+      application_name: 'dharmendra-erp-test',
+    });
+    assert.equal(clientCfg.host, 'aws-1-eu-west-1.pooler.supabase.com');
+    assert.equal(clientCfg.port, 6543);
+    assert.equal(clientCfg.database, 'postgres');
+    assert.equal(clientCfg.user, 'postgres.projref123');
+    assert.equal(clientCfg.password, 'p@ss#word:1');
+    assert.ok(!('connectionString' in clientCfg), 'Must not pass raw pgbouncer=true connectionString to Supavisor');
+    assert.equal(typeof clientCfg.ssl, 'object');
+
+    // Accurate sanitized DB_CONFIG_INVALID diagnostics (must not falsely blame placeholder hostname)
+    const missingPwdDiag = validateDatabaseUrl(
+      'postgresql://postgres.projref123@aws-1-eu-west-1.pooler.supabase.com:6543/postgres',
+      'DATABASE_URL'
+    );
+    const missingPwdMsg = formatSanitizedDbConfigIssues(missingPwdDiag.issues);
+    assert.match(missingPwdMsg, /missing a database password/i);
+    assert.ok(!/placeholder hostname/i.test(missingPwdMsg));
+    assert.ok(!missingPwdMsg.includes('projref123'));
+
+    const badPortDiag = validateDatabaseUrl(
+      'postgresql://postgres.projref123:SafePass123@aws-1-eu-west-1.pooler.supabase.com:0/postgres',
+      'DATABASE_URL'
+    );
+    const badPortMsg = formatSanitizedDbConfigIssues(badPortDiag.issues);
+    assert.match(badPortMsg, /invalid port/i);
+    assert.ok(!/placeholder hostname/i.test(badPortMsg));
+    assert.ok(!badPortMsg.includes('SafePass123'));
+
+    const overflowPortDiag = validateDatabaseUrl(
+      'postgresql://postgres.projref123:SafePass123@aws-1-eu-west-1.pooler.supabase.com:99999/postgres',
+      'DATABASE_URL'
+    );
+    const overflowPortMsg = formatSanitizedDbConfigIssues(overflowPortDiag.issues);
+    assert.match(overflowPortMsg, /not a valid URL/i);
+    assert.ok(!/placeholder hostname/i.test(overflowPortMsg));
+    assert.ok(!overflowPortMsg.includes('SafePass123'));
+
+    const prefixDiag = validateDatabaseUrl(
+      'DATABASE_URL=postgresql://postgres.projref123:SafePass123@aws-1-eu-west-1.pooler.supabase.com:6543/postgres',
+      'DATABASE_URL'
+    );
+    const prefixMsg = formatSanitizedDbConfigIssues(prefixDiag.issues);
+    assert.match(prefixMsg, /environment key prefix/i);
+    assert.ok(!/placeholder hostname/i.test(prefixMsg));
+    assert.ok(!prefixMsg.includes('SafePass123'));
+
+    // Non-placeholder FATAL DB CONFIG ERROR routed through classifyServerError
+    const classifiedMissingPwd = classifyServerError(
+      new Error('[FATAL DB CONFIG ERROR] DATABASE_URL is invalid (host=aws-1-eu-west-1.pooler.supabase.com): DATABASE_URL is missing a database password.')
+    );
+    assert.equal(classifiedMissingPwd.code, 'DB_CONFIG_INVALID');
+    assert.equal(classifiedMissingPwd.status, 503);
+    assert.match(classifiedMissingPwd.message, /missing a database password/i);
+
+    // Foundation report must never emit legacy CONFIGURED_AWAITING_POOL status
+    const testDb = await initializeErpStore();
+    const foundationReport = buildFoundationsStatusReport(testDb, 'ORG-RESP-01');
+    const serializedReport = JSON.stringify(foundationReport);
+    assert.ok(!serializedReport.includes('CONFIGURED_AWAITING_POOL'), 'CONFIGURED_AWAITING_POOL must be removed');
+    const dbReq = foundationReport.pendingExternalRequirements.find((r) => r.key === 'DATABASE_URL');
+    assert.ok(dbReq);
+    assert.match(dbReq.label, /018/);
+
+    // Health & schema check shapes expose verification steps and migration tracking fields
+    const unconfiguredHealth = await checkPostgresHealth();
+    assert.equal(unconfiguredHealth.checks.connectionSucceeded, false);
+    assert.equal(unconfiguredHealth.checks.select1Succeeded, false);
+    assert.equal(unconfiguredHealth.checks.identityVerified, false);
+
+    const unconfiguredSchema = await getPostgresSchemaCheck();
+    assert.equal(unconfiguredSchema.checked, false);
+    assert.equal(unconfiguredSchema.documentBlobsTable, false);
+    assert.equal(unconfiguredSchema.migrationsTable, false);
+    assert.equal(unconfiguredSchema.allRequiredMigrationsApplied, false);
+    assert.ok(unconfiguredSchema.missingMigrations.includes('018_persistent_document_blobs.sql'));
     passed++;
 
     console.log(`PASS: ${passed}/${passed} invalidResponseFix assertions passed.`);

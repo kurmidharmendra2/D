@@ -579,7 +579,14 @@ export function buildFoundationsStatusReport(db: ErpDatabaseState, orgId: string
       {
         id: 'F1_DATABASE_TENANCY',
         name: 'Centralized Database & Multi-Tenant Isolation',
-        status: pg.databaseUrlConfigured ? 'CONFIGURED_AWAITING_POOL' : 'ACTIVE_LOCAL_STORE_PG_BLUEPRINT_READY',
+        status:
+          pg.driverStatus === 'CONNECTED'
+            ? 'CONNECTED_VERIFIED'
+            : pg.driverStatus === 'CONNECTION_ERROR'
+              ? 'CONNECTION_ERROR'
+              : pg.driverStatus === 'CONFIGURED_READY'
+                ? 'CONFIGURED_PENDING_HEALTH_CHECK'
+                : 'ACTIVE_LOCAL_STORE_PG_BLUEPRINT_READY',
         detail: `${pg.requiredMigrations.length} versioned PostgreSQL migrations with FORCE RLS & NUMERIC(18,4) precision guards.`,
         metrics: {
           migrationsReady: pg.requiredMigrations.length,
@@ -641,7 +648,18 @@ export function buildFoundationsStatusReport(db: ErpDatabaseState, orgId: string
     complianceNote:
       'Technical controls are aligned with 21 CFR Part 11 and EU Annex 11 principles. Formal regulatory compliance additionally requires external IQ/OQ/PQ validation, SOP governance, periodic access reviews, and qualified production infrastructure (managed PostgreSQL with PITR + NTP).',
     pendingExternalRequirements: [
-      { key: 'DATABASE_URL', label: 'Live PostgreSQL / Supabase connection & migrations 001–009 execution', status: pg.databaseUrlConfigured ? 'CONFIGURED_AWAITING_POOL' : 'PENDING' },
+      {
+        key: 'DATABASE_URL',
+        label: `Live PostgreSQL / Supabase connection & migrations 001–${String(pg.requiredMigrations.length).padStart(3, '0')} execution`,
+        status:
+          pg.driverStatus === 'CONNECTED'
+            ? 'VERIFIED'
+            : pg.driverStatus === 'CONNECTION_ERROR'
+              ? 'CONNECTION_ERROR'
+              : pg.driverStatus === 'CONFIGURED_READY'
+                ? 'CONFIGURED_PENDING_HEALTH_CHECK'
+                : 'PENDING',
+      },
       { key: 'NTP_SERVER_HOST', label: 'External authoritative NTP clock synchronization', status: timeSync.externalNtpConfigured ? 'CONFIGURED' : 'PENDING' },
       { key: 'IRP_GST_PORTAL', label: 'Live GST E-Invoice (NIC/IRP) & E-Way Bill portal API credentials', status: 'PENDING' },
       { key: 'NOTIFICATIONS', label: 'SMTP / SMS / WhatsApp gateway credentials', status: 'PENDING' },

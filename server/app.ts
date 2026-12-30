@@ -157,12 +157,13 @@ export function createExpressApp(): express.Express {
   app.get('/api/health', async (_req, res) => {
     const envCfg = loadAndValidateEnv();
     let schemaCheck: Awaited<ReturnType<typeof getPostgresSchemaCheck>> | undefined;
+    let healthCheck: Awaited<ReturnType<typeof checkPostgresHealth>> | undefined;
     let dbCheckAttempted = false;
     let dbConnected: boolean | null = null;
     if (envCfg.databaseUrl && _req.query.checkDb === '1') {
       dbCheckAttempted = true;
-      const health = await checkPostgresHealth();
-      dbConnected = health.ok;
+      healthCheck = await checkPostgresHealth();
+      dbConnected = healthCheck.ok;
       schemaCheck = await getPostgresSchemaCheck();
     }
     const pgStatus = getPostgresReadinessStatus();
@@ -224,6 +225,15 @@ export function createExpressApp(): express.Express {
           }
         : {}),
       ...(schemaCheck ? { schema: schemaCheck } : {}),
+      ...(healthCheck?.identity ? { databaseIdentity: healthCheck.identity } : {}),
+      ...(healthCheck
+        ? {
+            checks: {
+              ...healthCheck.checks,
+              schemaVerified: Boolean(schemaCheck?.checked && schemaCheck.allRequiredMigrationsApplied),
+            },
+          }
+        : {}),
       databaseConfig: publicDbConfig,
       ...(publicDirectDbConfig ? { directDatabaseConfig: publicDirectDbConfig } : {}),
       storageMode: persistence.mode,

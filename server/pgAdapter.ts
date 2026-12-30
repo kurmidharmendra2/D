@@ -398,7 +398,7 @@ function recordAndLogPgError(err: unknown, scope: string): PgErrorDiagnostic {
  * connectionString query params (like pgbouncer=true or statement_timeout) to Supavisor
  * Transaction Pooler, and avoids pg-connection-string sslmode alias overrides.
  */
-function buildExplicitClientConfig(
+export function buildExplicitClientConfig(
   connectionString: string,
   varName: string,
   overrides: {
@@ -485,38 +485,86 @@ export async function closePgPool(): Promise<void> {
   await pool.end();
 }
 
-export async function checkPostgresHealth(): Promise<{
+export interface PgHealthCheckResult {
   ok: boolean;
   latencyMs?: number;
   error?: string;
   diagnostic?: PgErrorDiagnostic;
-}> {
+  identity?: {
+    database: string | null;
+    serverVersion: string | null;
+    isReplica: boolean | null;
+  };
+  checks: {
+    databaseUrlExists: boolean;
+    hostnameValid: boolean;
+    connectionSucceeded: boolean;
+    select1Succeeded: boolean;
+    identityVerified: boolean;
+  };
+}
+
+export async function checkPostgresHealth(): Promise<PgHealthCheckResult> {
   const cfg = loadAndValidateEnv();
+  const baseChecks = {
+    databaseUrlExists: Boolean(cfg.databaseUrl || cfg.databaseUrlInvalid),
+    hostnameValid: Boolean(cfg.databaseUrlDiagnostics.configured && cfg.databaseUrlDiagnostics.valid),
+    connectionSucceeded: false,
+    select1Succeeded: false,
+    identityVerified: false,
+  };
   if (cfg.databaseUrlInvalid) {
     const errMsg = formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics);
     const diag = recordAndLogPgError(new Error(errMsg), 'health_check_config');
-    return { ok: false, error: errMsg, diagnostic: diag };
+    return { ok: false, error: errMsg, diagnostic: diag, checks: baseChecks };
   }
   const pool = getPgPool();
   if (!pool) {
     lastConnectionStatus = 'UNKNOWN';
     lastConnectionError = undefined;
     lastDiagnostic = undefined;
-    return { ok: false, error: 'DATABASE_URL is not configured.' };
+    return { ok: false, error: 'DATABASE_URL is not configured.', checks: baseChecks };
   }
   const start = Date.now();
   try {
-    await pool.query('SELECT 1 AS ok');
+    const res = await pool.query<{
+      ok: number;
+      db: string | null;
+      server_version: string | null;
+      is_replica: boolean | null;
+    }>(
+      `SELECT 1 AS ok,
+              current_database() AS db,
+              current_setting('server_version') AS server_version,
+              pg_is_in_recovery() AS is_replica`
+    );
+    const row = res.rows[0];
+    const select1Ok = Number(row?.ok) === 1;
+    const identityVerified = Boolean(row?.db && row?.server_version);
     lastConnectionStatus = 'CONNECTED';
     lastConnectionError = undefined;
     lastDiagnostic = undefined;
     lastVerifiedAtIso = new Date().toISOString();
-    return { ok: true, latencyMs: Date.now() - start };
+    return {
+      ok: select1Ok,
+      latencyMs: Date.now() - start,
+      identity: {
+        database: row?.db ?? null,
+        serverVersion: row?.server_version ?? null,
+        isReplica: typeof row?.is_replica === 'boolean' ? row.is_replica : null,
+      },
+      checks: {
+        ...baseChecks,
+        connectionSucceeded: true,
+        select1Succeeded: select1Ok,
+        identityVerified,
+      },
+    };
   } catch (err) {
     const diag = recordAndLogPgError(err, 'health_check_select_1');
     const safeErr = enhancePgErrorHint(`[${diag.category}${diag.code ? `:${diag.code}` : ''}] ${diag.message}`);
     lastConnectionError = `${safeErr} (errorId=${diag.errorId})`;
-    return { ok: false, error: safeErr, diagnostic: diag };
+    return { ok: false, error: safeErr, diagnostic: diag, checks: baseChecks };
   }
 }
 
@@ -526,6 +574,11 @@ export interface PgSchemaCheckResult {
   organisationsRegistryTable: boolean;
   usersRegistryTable: boolean;
   coreOrganisationsTable: boolean;
+  documentBlobsTable: boolean;
+  migrationsTable: boolean;
+  appliedMigrationsCount: number;
+  missingMigrations: string[];
+  allRequiredMigrationsApplied: boolean;
   error?: string;
 }
 
@@ -533,25 +586,29 @@ export interface PgSchemaCheckResult {
  * Non-destructive schema readiness check for /api/health?checkDb=1 diagnostics.
  */
 export async function getPostgresSchemaCheck(): Promise<PgSchemaCheckResult> {
+  const emptySchema: PgSchemaCheckResult = {
+    checked: false,
+    runtimeStateTable: false,
+    organisationsRegistryTable: false,
+    usersRegistryTable: false,
+    coreOrganisationsTable: false,
+    documentBlobsTable: false,
+    migrationsTable: false,
+    appliedMigrationsCount: 0,
+    missingMigrations: [...REQUIRED_PG_MIGRATIONS],
+    allRequiredMigrationsApplied: false,
+  };
   const cfg = loadAndValidateEnv();
   if (cfg.databaseUrlInvalid) {
     return {
-      checked: false,
-      runtimeStateTable: false,
-      organisationsRegistryTable: false,
-      usersRegistryTable: false,
-      coreOrganisationsTable: false,
+      ...emptySchema,
       error: sanitizePgError(formatDbConfigError('DATABASE_URL', cfg.databaseUrlDiagnostics)),
     };
   }
   const pool = getPgPool();
   if (!pool) {
     return {
-      checked: false,
-      runtimeStateTable: false,
-      organisationsRegistryTable: false,
-      usersRegistryTable: false,
-      coreOrganisationsTable: false,
+      ...emptySchema,
       error: 'DATABASE_URL is not configured.',
     };
   }
@@ -561,28 +618,44 @@ export async function getPostgresSchemaCheck(): Promise<PgSchemaCheckResult> {
       org_reg: string | null;
       usr_reg: string | null;
       core_org: string | null;
+      doc_blobs: string | null;
+      mig_tbl: string | null;
     }>(`
       SELECT
         to_regclass('public.erp_runtime_state')::text AS rt,
         to_regclass('public.erp_organisations_registry')::text AS org_reg,
         to_regclass('public.erp_users_registry')::text AS usr_reg,
-        to_regclass('public.organisations')::text AS core_org
+        to_regclass('public.organisations')::text AS core_org,
+        to_regclass('public.document_blobs')::text AS doc_blobs,
+        to_regclass('public.erp_schema_migrations')::text AS mig_tbl
     `);
     const row = res.rows[0];
+    const migrationsTable = Boolean(row?.mig_tbl);
+    let appliedMigrationsCount = 0;
+    let missingMigrations = [...REQUIRED_PG_MIGRATIONS];
+    if (migrationsTable) {
+      const migRes = await pool.query<{ filename: string }>(
+        'SELECT filename FROM public.erp_schema_migrations'
+      );
+      const appliedSet = new Set(migRes.rows.map((r) => r.filename));
+      appliedMigrationsCount = appliedSet.size;
+      missingMigrations = REQUIRED_PG_MIGRATIONS.filter((f) => !appliedSet.has(f));
+    }
     return {
       checked: true,
       runtimeStateTable: Boolean(row?.rt),
       organisationsRegistryTable: Boolean(row?.org_reg),
       usersRegistryTable: Boolean(row?.usr_reg),
       coreOrganisationsTable: Boolean(row?.core_org),
+      documentBlobsTable: Boolean(row?.doc_blobs),
+      migrationsTable,
+      appliedMigrationsCount,
+      missingMigrations,
+      allRequiredMigrationsApplied: migrationsTable && missingMigrations.length === 0,
     };
   } catch (err) {
     return {
-      checked: false,
-      runtimeStateTable: false,
-      organisationsRegistryTable: false,
-      usersRegistryTable: false,
-      coreOrganisationsTable: false,
+      ...emptySchema,
       error: enhancePgErrorHint(sanitizePgError(err)),
     };
   }

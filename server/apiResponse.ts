@@ -46,6 +46,56 @@ export function resolveRequestId(req: express.Request): string {
 }
 
 /**
+ * Produces a safe, credential-free DB_CONFIG_INVALID message describing the actual
+ * validation failure instead of always assuming a placeholder hostname.
+ */
+export function formatSanitizedDbConfigMessage(rawMessage: string): string {
+  const safe = redactSecrets(rawMessage || '', { maxLength: 240, redactEnvNames: true });
+  const lower = safe.toLowerCase();
+  if (lower.includes('placeholder host') || /\bhost=base\b/.test(lower) || /enotfound\s+base\b/.test(lower)) {
+    return 'DATABASE_URL uses an invalid or placeholder hostname. Update DATABASE_URL in Vercel Environment Variables with your real Supabase PostgreSQL pooler URI and redeploy.';
+  }
+  if (lower.includes('loopback host')) {
+    return 'DATABASE_URL points to a loopback host (localhost/127.0.0.1), which is unreachable from Vercel serverless functions. Use your Supabase PostgreSQL pooler URI and redeploy.';
+  }
+  if (lower.includes('placeholder password')) {
+    return 'DATABASE_URL contains a placeholder password. Replace it with your real URL-encoded database password and redeploy.';
+  }
+  if (lower.includes('missing a database password')) {
+    return 'DATABASE_URL is missing a database password. Update DATABASE_URL with your full Supabase PostgreSQL pooler URI and redeploy.';
+  }
+  if (lower.includes('placeholder username') || lower.includes('missing a database username')) {
+    return 'DATABASE_URL is missing or has a placeholder username. Use postgres.<project-ref> for Supabase Transaction Pooler (port 6543) and redeploy.';
+  }
+  if (lower.includes('environment key prefix')) {
+    return 'DATABASE_URL starts with an environment key prefix (e.g. DATABASE_URL=). Paste only the postgresql:// URI value and redeploy.';
+  }
+  if (lower.includes('whitespace or newline')) {
+    return 'DATABASE_URL contains whitespace or newline characters. Remove extra spaces/newlines and redeploy.';
+  }
+  if (lower.includes('not a valid url')) {
+    return 'DATABASE_URL is not a valid URL. URL-encode special characters (@, :, #, /, ?) in the database password and redeploy.';
+  }
+  if (lower.includes('port')) {
+    return 'DATABASE_URL has an invalid port number (expected 1-65535, e.g. 6543 for Supabase Transaction Pooler). Update DATABASE_URL and redeploy.';
+  }
+  if (lower.includes('protocol must be')) {
+    return 'DATABASE_URL must start with postgres:// or postgresql://. Update DATABASE_URL and redeploy.';
+  }
+  if (lower.includes('database name')) {
+    return 'DATABASE_URL has a missing or invalid database name (expected /postgres for Supabase). Update DATABASE_URL and redeploy.';
+  }
+  if (lower.includes('not a valid postgresql dns hostname') || lower.includes('placeholder brackets')) {
+    return 'DATABASE_URL hostname is malformed or contains brackets. Use your real Supabase PostgreSQL pooler hostname and redeploy.';
+  }
+  return 'DATABASE_URL configuration is invalid. Verify protocol, username, URL-encoded password, pooler host, port, and database name in Vercel Environment Variables and redeploy.';
+}
+
+export function formatSanitizedDbConfigIssues(issues: string[]): string {
+  return formatSanitizedDbConfigMessage(issues.join(' '));
+}
+
+/**
  * Maps runtime, parser, config, and PostgreSQL errors into predictable HTTP statuses,
  * error codes, and safe user-facing messages with zero secret or stack-trace exposure.
  */
@@ -70,8 +120,7 @@ export function classifyServerError(err: unknown): ClassifiedApiError {
     return {
       status: 503,
       code: 'DB_CONFIG_INVALID',
-      message:
-        'DATABASE_URL configuration is invalid or uses a placeholder hostname. Update DATABASE_URL in Vercel Environment Variables and redeploy.',
+      message: formatSanitizedDbConfigMessage(msg),
     };
   }
   if (pgCategory === 'SSL') {
@@ -213,8 +262,7 @@ export function classifyServerError(err: unknown): ClassifiedApiError {
     return {
       status: 503,
       code: 'DB_CONFIG_INVALID',
-      message:
-        'DATABASE_URL configuration is invalid or uses a placeholder hostname. Update DATABASE_URL in Vercel Environment Variables with your real Supabase PostgreSQL pooler URI and redeploy.',
+      message: formatSanitizedDbConfigMessage(msg),
     };
   }
   if (/ENOTFOUND\s+base\b/i.test(msg)) {

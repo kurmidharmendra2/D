@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { asyncHandler, sendClassifiedApiError } from './apiResponse.ts';
+import {
+  asyncHandler,
+  formatSanitizedDbConfigIssues,
+  sendClassifiedApiError,
+} from './apiResponse.ts';
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import { ALL_MODULES, buildPrivilegesForRole, createDemoSeedData } from '../src/data/erpDemoSeed.ts';
@@ -768,7 +772,7 @@ export function createErpRouter(): express.Router {
         ok: false,
         code: envCfg.databaseUrlInvalid ? 'DB_CONFIG_INVALID' : 'DATABASE_NOT_CONFIGURED',
         error: envCfg.databaseUrlInvalid
-          ? 'DATABASE_URL configuration is invalid or uses a placeholder hostname. Update DATABASE_URL and redeploy.'
+          ? formatSanitizedDbConfigIssues(envCfg.databaseUrlDiagnostics.issues)
           : 'DATABASE_URL is required in production. LOCAL_DEV_STORE is disabled.',
       });
       return;
