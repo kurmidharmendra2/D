@@ -888,16 +888,20 @@ export const ControlledSopReaderModal: React.FC<{
                       setScrollCompleteByDoc((prev) => ({ ...prev, [activeTab.key]: true }));
                     }
                   }}
-                  style={{ fontSize: `${Math.round((13 * zoomPct) / 100)}px` }}
-                  className="flex-1 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded p-6 bg-white dark:bg-slate-950/60 leading-relaxed select-none"
+                  className="flex-1 overflow-auto border border-slate-200 dark:border-slate-700 rounded bg-slate-100 dark:bg-slate-950/60 p-4 sm:p-6 select-none"
                 >
-                  <div className="text-[10px] font-mono uppercase text-slate-400 mb-3 border-b border-slate-200 dark:border-slate-800 pb-1">
-                    Controlled Word Preview · {activeTab.fileName} · Rev v{matchedSop?.version ?? target.sopVersion ?? '—'} · Sanitized Faithful HTML
-                  </div>
                   <div
-                    className="space-y-3 [&_h1]:text-lg [&_h1]:font-bold [&_h1]:mt-4 [&_h2]:text-base [&_h2]:font-bold [&_h2]:mt-3 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:mt-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_table]:w-full [&_table]:border-collapse [&_table]:my-3 [&_th]:border [&_th]:border-slate-300 [&_th]:dark:border-slate-700 [&_th]:bg-slate-100 [&_th]:dark:bg-slate-800 [&_th]:p-2 [&_th]:text-left [&_td]:border [&_td]:border-slate-300 [&_td]:dark:border-slate-700 [&_td]:p-2 [&_img]:max-w-full [&_img]:h-auto [&_img]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-[#0A6ED1] [&_blockquote]:pl-3 [&_blockquote]:italic"
-                    dangerouslySetInnerHTML={{ __html: activeEntry.htmlContent }}
-                  />
+                    style={{ zoom: zoomPct / 100 }}
+                    className="mx-auto w-full max-w-[850px] bg-white text-slate-900 border border-slate-200 rounded-sm shadow-md px-6 sm:px-10 py-7 sm:py-9 text-[13px] leading-relaxed"
+                  >
+                    <div className="text-[10px] font-mono uppercase text-slate-500 mb-4 border-b border-slate-200 pb-1.5">
+                      Controlled Word Preview · {activeTab.fileName} · Rev v{matchedSop?.version ?? target.sopVersion ?? '—'} · Sanitized Faithful HTML
+                    </div>
+                    <div
+                      className="space-y-3 [&_h1]:text-xl [&_h1]:font-bold [&_h1]:text-slate-900 [&_h1]:mt-4 [&_h1]:mb-2 [&_h2]:text-base [&_h2]:font-bold [&_h2]:text-[#0A4682] [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:pb-1 [&_h2]:border-b [&_h2]:border-slate-200 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-slate-800 [&_h3]:mt-3 [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_table]:w-full [&_table]:border-collapse [&_table]:my-4 [&_table]:text-[12px] [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-100 [&_th]:text-slate-800 [&_th]:font-semibold [&_th]:p-2 [&_th]:text-left [&_td]:border [&_td]:border-slate-300 [&_td]:p-2 [&_td]:align-top [&_img]:max-w-full [&_img]:h-auto [&_img]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-[#0A6ED1] [&_blockquote]:pl-3 [&_blockquote]:italic [&_blockquote]:text-slate-700"
+                      dangerouslySetInnerHTML={{ __html: activeEntry.htmlContent }}
+                    />
+                  </div>
                 </div>
               ) : (
                 <>

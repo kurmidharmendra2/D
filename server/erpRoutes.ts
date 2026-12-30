@@ -61,6 +61,7 @@ import {
   verifyUserInPostgres,
 } from './pgAdapter.ts';
 import { generateControlledSopPdfBuffer } from './sopPdfGenerator.ts';
+import { generateControlledSopDocxBuffer } from './sopDocxGenerator.ts';
 import {
   resolveAuthenticatedAccount,
   type ResolvedAccountContext,
@@ -248,11 +249,13 @@ async function resolveOrHealDocumentBuffer(params: {
     }
   }
 
-  // 4. Self-heal ONLY missing controlled SOP / Annexure PDFs (never overwrite existing files, never heal non-SOP files)
+  // 4. Self-heal ONLY missing controlled SOP / Annexure PDF or DOCX files (never overwrite existing files, never heal non-SOP files)
   if (!allowSelfHealSopPdf || actor.isGuest) return null;
-  const isPdfDoc =
-    (doc.mimeType || '').toLowerCase() === 'application/pdf' ||
-    (doc.fileName || '').toLowerCase().endsWith('.pdf');
+  const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const lowerMime = (doc.mimeType || '').toLowerCase();
+  const lowerFileName = (doc.fileName || '').toLowerCase();
+  const isPdfDoc = lowerMime === 'application/pdf' || lowerFileName.endsWith('.pdf');
+  const isDocxDoc = lowerMime === docxMime || lowerFileName.endsWith('.docx');
   const linkedSop = (db.sops ?? []).find(
     (s) =>
       s.organisation_id === doc.organisation_id &&
@@ -261,16 +264,23 @@ async function resolveOrHealDocumentBuffer(params: {
         (doc.recordRef && s.sopNumber === doc.recordRef))
   );
   const isSopModule = doc.module === 'sop_docx' || doc.module === 'sop_doc';
-  if (!isPdfDoc || (!linkedSop && !isSopModule)) {
+  if ((!isPdfDoc && !isDocxDoc) || (!linkedSop && !isSopModule)) {
     return null;
   }
 
   const linkedAnnexure = linkedSop?.annexures?.find((ax) => ax.docId === doc.id) ?? null;
-  const generatedBuf = generateControlledSopPdfBuffer({
-    doc,
-    sop: linkedSop ?? null,
-    annexure: linkedAnnexure,
-  });
+  const healedMime = isDocxDoc ? docxMime : 'application/pdf';
+  const generatedBuf = isDocxDoc
+    ? await generateControlledSopDocxBuffer({
+        doc,
+        sop: linkedSop ?? null,
+        annexure: linkedAnnexure,
+      })
+    : generateControlledSopPdfBuffer({
+        doc,
+        sop: linkedSop ?? null,
+        annexure: linkedAnnexure,
+      });
   const newChecksum = computeSha256Hex(generatedBuf);
   const contentBase64 = generatedBuf.toString('base64');
 
@@ -280,7 +290,7 @@ async function resolveOrHealDocumentBuffer(params: {
     docId: doc.id,
     organisationId: doc.organisation_id,
     fileName: doc.fileName,
-    mimeType: 'application/pdf',
+    mimeType: healedMime,
     contentBase64,
     sizeBytes: generatedBuf.length,
     sha256Checksum: newChecksum,
@@ -289,7 +299,7 @@ async function resolveOrHealDocumentBuffer(params: {
   const liveDb = getErpStoreSync();
   const updatedDoc: DocumentAttachment = {
     ...doc,
-    mimeType: 'application/pdf',
+    mimeType: healedMime,
     sizeBytes: generatedBuf.length,
     sha256Checksum: newChecksum,
     fileSignatureValid: true,
@@ -312,7 +322,7 @@ async function resolveOrHealDocumentBuffer(params: {
     action: 'UPDATE',
     recordRef: linkedSop?.sopNumber || doc.recordRef || doc.id,
     oldValue: doc.sha256Checksum ? `FILE_MISSING (prev SHA256:${doc.sha256Checksum.slice(0, 16)})` : 'FILE_MISSING',
-    newValue: `Regenerated controlled PDF ${doc.fileName} (${generatedBuf.length}B, SHA256:${newChecksum.slice(0, 16)})`,
+    newValue: `Regenerated controlled ${isDocxDoc ? 'DOCX' : 'PDF'} ${doc.fileName} (${generatedBuf.length}B, SHA256:${newChecksum.slice(0, 16)})`,
   });
   saveErpStore(nextDb);
   await flushPendingPostgresWritesChecked();
@@ -3747,8 +3757,17 @@ export function createErpRouter(): express.Router {
 
     const mime = (doc.mimeType || '').toLowerCase();
     const lowerName = (doc.fileName || '').toLowerCase();
+    const hasPdfHeader = fileBuf.length >= 4 && fileBuf.subarray(0, 4).toString('latin1') === '%PDF';
+    const hasZipHeader =
+      fileBuf.length >= 4 &&
+      fileBuf[0] === 0x50 &&
+      fileBuf[1] === 0x4b &&
+      fileBuf[2] === 0x03 &&
+      fileBuf[3] === 0x04;
+    const detectedPdf = hasPdfHeader || (!hasZipHeader && (mime === PDF_MIME || lowerName.endsWith('.pdf')));
+    const detectedDocx = !hasPdfHeader && (hasZipHeader || lowerName.endsWith('.docx') || mime === DOCX_MIME_TYPE);
     try {
-      if (mime === PDF_MIME || lowerName.endsWith('.pdf')) {
+      if (detectedPdf) {
         if (!isValidPdfBuffer(fileBuf)) {
           res.status(422).json({
             ok: false,
@@ -3789,7 +3808,7 @@ export function createErpRouter(): express.Router {
         return pages;
       };
 
-      if (lowerName.endsWith('.docx') || mime === DOCX_MIME_TYPE) {
+      if (detectedDocx) {
         if (!isValidDocxBuffer(fileBuf)) {
           res.status(422).json({
             ok: false,

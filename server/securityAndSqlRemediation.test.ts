@@ -379,7 +379,160 @@ async function run() {
   passed += 1;
   console.log('PASS [9]: SOP-QA-155 PDF self-healing, persistent blob storage, tamper detection & non-leakage verified');
 
-  console.log(`ALL ${passed}/9 SECURITY & SQL REMEDIATION CHECKS PASSED.`);
+  // 10. Native inline DOCX detection, self-healing synthesis, raw-byte SHA-256 & paper-styled viewer
+  const { detectDocumentFormatFromBytes, DOCX_MIME_TYPE } = await import('../src/utils/pdfBlob.ts');
+  const { generateControlledSopDocxBuffer } = await import('./sopDocxGenerator.ts');
+  assert.equal(detectDocumentFormatFromBytes(samplePdfBuf, 'application/octet-stream', 'unknown.bin'), 'PDF');
+  const docxDocId = `doc_sop_docx_${Date.now()}`;
+  const docxSopId = `sop_docx_${Date.now()}`;
+  const docxStorageKey = `${testOrgId}/${docxDocId}`;
+  const sampleDocxBuf = await generateControlledSopDocxBuffer({
+    doc: {
+      id: docxDocId,
+      organisation_id: testOrgId,
+      module: 'sop_docx',
+      recordRef: 'SOP-QA-156',
+      fileName: 'SOP-QA-156.docx',
+      mimeType: DOCX_MIME_TYPE,
+      sizeBytes: 100,
+      version: 1,
+      storageKey: docxStorageKey,
+      uploadedById: adminUser.id,
+      uploadedByName: adminUser.name,
+      uploadedByRole: adminUser.roleTitle,
+      uploadedAt: '2026-01-20T00:00:00.000Z',
+      remarks: 'Controlled DOCX SOP',
+      status: 'ACTIVE',
+      sha256Checksum: '0'.repeat(64),
+    },
+    sop: {
+      id: docxSopId,
+      organisation_id: testOrgId,
+      sopNumber: 'SOP-QA-156',
+      title: 'Cold Chain Storage & Handling SOP',
+      department: 'Quality Assurance',
+      version: '1.0',
+      effectiveDate: '2026-01-20',
+      nextReviewDate: '2027-01-20',
+      controlledCopyNo: 'CC-2026-02',
+      status: 'EFFECTIVE',
+      sopDocxId: docxDocId,
+      sopDocxName: 'SOP-QA-156.docx',
+    },
+  });
+  assert.equal(sampleDocxBuf[0], 0x50);
+  assert.equal(sampleDocxBuf[1], 0x4b);
+  assert.equal(sampleDocxBuf[2], 0x03);
+  assert.equal(sampleDocxBuf[3], 0x04);
+  assert.equal(detectDocumentFormatFromBytes(sampleDocxBuf, 'application/octet-stream', 'sop.bin'), 'DOCX');
+
+  const snapshotBeforeDocx = getErpStoreSync();
+  const docxDiskPath = path.resolve(resolveWritableDataDir(), 'attachments', docxStorageKey);
+  if (fs.existsSync(docxDiskPath)) fs.unlinkSync(docxDiskPath);
+  saveErpStore({
+    ...snapshotBeforeDocx,
+    activeSessions: [
+      ...(snapshotBeforeDocx.activeSessions ?? []),
+      {
+        sid: testSid,
+        userId: adminUser.id,
+        organisation_id: adminUser.organisation_id,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        lastActiveAt: new Date().toISOString(),
+      },
+    ],
+    sops: [
+      {
+        id: docxSopId,
+        organisation_id: testOrgId,
+        sopNumber: 'SOP-QA-156',
+        title: 'Cold Chain Storage & Handling SOP',
+        department: 'Quality Assurance',
+        version: '1.0',
+        effectiveDate: '2026-01-20',
+        nextReviewDate: '2027-01-20',
+        controlledCopyNo: 'CC-2026-02',
+        status: 'EFFECTIVE',
+        sopDocxId: docxDocId,
+        sopDocxName: 'SOP-QA-156.docx',
+      },
+      ...snapshotBeforeDocx.sops,
+    ],
+    documents: [
+      {
+        id: docxDocId,
+        organisation_id: testOrgId,
+        module: 'sop_docx',
+        recordRef: 'SOP-QA-156',
+        fileName: 'SOP-QA-156.docx',
+        mimeType: DOCX_MIME_TYPE,
+        sizeBytes: 0,
+        version: 1,
+        storageKey: docxStorageKey,
+        uploadedById: adminUser.id,
+        uploadedByName: adminUser.name,
+        uploadedByRole: adminUser.roleTitle,
+        uploadedAt: '2026-01-20T00:00:00.000Z',
+        remarks: 'Test missing DOCX SOP',
+        status: 'ACTIVE',
+        sha256Checksum: 'cafebabe'.repeat(8),
+      },
+      ...(snapshotBeforeDocx.documents ?? []),
+    ],
+  });
+
+  const docxApp = createExpressApp();
+  const docxServer = await listenTemp(docxApp);
+  try {
+    const docxReaderRes = await fetch(
+      `${docxServer.baseUrl}/api/erp/documents/${encodeURIComponent(docxDocId)}/reader-content`,
+      { headers: { Authorization: `Bearer ${authToken}` } }
+    );
+    assert.equal(docxReaderRes.status, 200, 'Missing controlled DOCX SOP must self-heal cleanly');
+    const docxReaderJson = (await docxReaderRes.json()) as {
+      ok: boolean;
+      kind: string;
+      sha256Checksum: string;
+      htmlContent?: string;
+    };
+    assert.equal(docxReaderJson.ok, true);
+    assert.equal(docxReaderJson.kind, 'DOCX_HTML');
+    assert(docxReaderJson.htmlContent?.includes('SOP-QA-156'), 'Converted HTML must contain SOP number');
+    assert(docxReaderJson.htmlContent?.includes('Cold Chain Storage'), 'Converted HTML must contain SOP title');
+
+    // Wipe disk file and confirm raw persisted DOCX bytes still match SHA-256
+    if (fs.existsSync(docxDiskPath)) fs.unlinkSync(docxDiskPath);
+    const docxRawRes = await fetch(
+      `${docxServer.baseUrl}/api/erp/documents/${encodeURIComponent(docxDocId)}/inline`,
+      { headers: { Authorization: `Bearer ${authToken}` } }
+    );
+    assert.equal(docxRawRes.status, 200);
+    const docxRawBytes = Buffer.from(await docxRawRes.arrayBuffer());
+    assert.equal(sha256Hex(docxRawBytes), docxReaderJson.sha256Checksum, 'Raw DOCX bytes SHA-256 must match');
+
+    // Tampered DOCX bytes must still return HTTP 422 DOCUMENT_CHECKSUM_MISMATCH
+    fs.mkdirSync(path.dirname(docxDiskPath), { recursive: true });
+    fs.writeFileSync(docxDiskPath, Buffer.from('PK\x03\x04TAMPERED', 'latin1'));
+    const docxTamperRes = await fetch(
+      `${docxServer.baseUrl}/api/erp/documents/${encodeURIComponent(docxDocId)}/reader-content`,
+      { headers: { Authorization: `Bearer ${authToken}` } }
+    );
+    assert.equal(docxTamperRes.status, 422);
+    const docxTamperJson = (await docxTamperRes.json()) as { code?: string };
+    assert.equal(docxTamperJson.code, 'DOCUMENT_CHECKSUM_MISMATCH');
+  } finally {
+    await new Promise<void>((resolve) => docxServer.server.close(() => resolve()));
+    if (fs.existsSync(docxDiskPath)) fs.unlinkSync(docxDiskPath);
+    saveErpStore(snapshotBeforeDocx);
+  }
+
+  assert(readerSrc.includes('max-w-[850px]'), 'DOCX viewer must render inside centered 850px paper sheet');
+  assert(readerSrc.includes('zoom: zoomPct / 100'), 'DOCX viewer must scale with existing zoom controls');
+  passed += 1;
+  console.log('PASS [10]: DOCX magic-byte detection, self-healing, raw SHA-256 & paper-styled zoom viewer verified');
+
+  console.log(`ALL ${passed}/10 SECURITY & SQL REMEDIATION CHECKS PASSED.`);
 }
 
 run().catch((err) => {

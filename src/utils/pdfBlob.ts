@@ -1,4 +1,39 @@
 export const PDF_MIME_TYPE = 'application/pdf';
+export const DOCX_MIME_TYPE =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+/**
+ * Detects whether a document is PDF or DOCX using MIME type, extension, and
+ * binary magic bytes (%PDF- vs PK\x03\x04 ZIP header when not PDF).
+ */
+export function detectDocumentFormatFromBytes(
+  bytes?: Uint8Array | null,
+  mimeType?: string,
+  fileName?: string
+): 'PDF' | 'DOCX' | 'UNKNOWN' {
+  const mime = String(mimeType || '').toLowerCase().trim();
+  const lowerName = String(fileName || '').toLowerCase().trim();
+  const hasPdfMagic =
+    Boolean(bytes && bytes.length >= 4) &&
+    bytes![0] === 0x25 && // %
+    bytes![1] === 0x50 && // P
+    bytes![2] === 0x44 && // D
+    bytes![3] === 0x46;   // F
+  const hasZipMagic =
+    Boolean(bytes && bytes.length >= 4) &&
+    bytes![0] === 0x50 && // P
+    bytes![1] === 0x4b && // K
+    bytes![2] === 0x03 &&
+    bytes![3] === 0x04;
+
+  if (hasPdfMagic) return 'PDF';
+  if (hasZipMagic && (mime === DOCX_MIME_TYPE || lowerName.endsWith('.docx') || !mime.includes('pdf'))) {
+    return 'DOCX';
+  }
+  if (mime === PDF_MIME_TYPE || lowerName.endsWith('.pdf')) return 'PDF';
+  if (mime === DOCX_MIME_TYPE || lowerName.endsWith('.docx')) return 'DOCX';
+  return 'UNKNOWN';
+}
 
 /**
  * Decodes a data:application/pdf;base64,... URI (or raw base64 string) into PDF bytes.
